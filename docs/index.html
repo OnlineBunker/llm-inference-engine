@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>From-Scratch LLM Inference &amp; Quantization Engine — Interactive Lab</title>
+  <meta name="description" content="An interactive, first-principles visual textbook for building a Qwen2.5 LLM inference and quantization engine from raw PyTorch and Triton." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23151820' stroke='%2338BDF8' stroke-opacity='0.6' stroke-width='2'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-size='14' font-weight='700' fill='%2338BDF8'%3EQ2%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+  <!-- Sticky Glassmorphic Header & Scroll Progress -->
+  <header class="site-header">
+    <div class="progress-track" aria-hidden="true">
+      <div id="reading-progress" class="progress-fill"></div>
+    </div>
+    <div class="header-inner">
+      <a href="#top" class="brand">
+        <span class="brand-mark">Q2</span>
+        <span>llm-inference-engine</span>
+      </a>
+      <nav class="chapter-nav" aria-label="Chapters">
+        <a href="#fundamentals" data-nav="fundamentals">Fundamentals</a>
+        <a href="#module-kv-cache" data-nav="module-kv-cache">KV Cache</a>
+        <a href="#module-gqa" data-nav="module-gqa">Shapes &amp; GQA</a>
+        <a href="#module-quant" data-nav="module-quant">Quantization</a>
+        <a href="#module-roadmap" data-nav="module-roadmap">Roadmap</a>
+        <a href="#module-error-amp" data-nav="module-error-amp">Error Lab</a>
+      </nav>
+      <a href="https://github.com/OnlineBunker/llm-inference-engine" class="header-cta" target="_blank" rel="noopener noreferrer">
+        GitHub &rarr;
+      </a>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-grid">
+          <div class="reveal">
+            <div class="hero-kicker">Open-Weight Engine &middot; Living Visual Textbook</div>
+            <h1>Understand LLM inference by building every layer from scratch.</h1>
+            <p class="hero-lead">
+              No black-box <code>model.generate()</code>. No <code>vllm</code> or <code>bitsandbytes</code>.
+              Just raw <code>.safetensors</code> weights, explicit matrix math in PyTorch, and five
+              interactive labs that show <em>why</em> KV caching, grouped-query attention, quantization,
+              and kernel fusion work the way they do.
+            </p>
+            <div class="hero-actions">
+              <a href="#module-kv-cache" class="btn btn-primary">Launch Interactive Labs &darr;</a>
+              <a href="#module-roadmap" class="btn">View 5-Phase Gates</a>
+            </div>
+          </div>
+
+          <aside class="proof-card reveal" aria-label="Phase 1 verification summary">
+            <div class="proof-bar">
+              <span>scripts/verify_parity.py</span>
+              <span class="proof-status">PHASE 1 VERIFIED</span>
+            </div>
+            <div class="proof-body">
+              <div>
+                <div class="proof-stat-label">FP32 Logit Diff</div>
+                <div class="proof-stat-value emerald">0.000e+00</div>
+                <div class="proof-stat-sub">Gate: &lt; 1.0e-4 on 3 prompts</div>
+              </div>
+              <div>
+                <div class="proof-stat-label">Weights Audited</div>
+                <div class="proof-stat-value">290</div>
+                <div class="proof-stat-sub">494M params &middot; BF16</div>
+              </div>
+              <div>
+                <div class="proof-stat-label">5-Tok Prefill (CPU)</div>
+                <div class="proof-stat-value">95.81 ms</div>
+                <div class="proof-stat-sub">FP32 &middot; warmed forward</div>
+              </div>
+              <div>
+                <div class="proof-stat-label">Naive Decode (M1)</div>
+                <div class="proof-stat-value amber">7.87 tok/s</div>
+                <div class="proof-stat-sub">127.03 ms/tok baseline</div>
+              </div>
+            </div>
+            <div class="proof-footer">
+              &gt; pytest tests/test_parity.py &nbsp;<span>6 passed in 19.27s</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Fundamentals -->
+    <section id="fundamentals" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">00 / First Principles</div>
+          <h2>What happens between hitting Enter and seeing the next word?</h2>
+          <p class="chapter-intro">
+            Before adjusting a single slider, keep three plain ideas in mind. Every modern open-weight
+            language model—from Qwen2.5-0.5B to Llama-3 70B—runs this exact same loop.
+          </p>
+        </div>
+
+        <div class="principles-grid reveal">
+          <article class="principle-card">
+            <div class="principle-num">01 &middot; TOKENS &amp; LOGITS</div>
+            <h3>Text becomes numbers, then scores</h3>
+            <p>
+              A tokenizer splits your prompt into integer IDs. The model maps each ID to a vector of
+              decimals, pushes it through 24 decoder layers, and outputs one raw score (<em>logit</em>)
+              for every token in its 151,936-word vocabulary. Highest score wins greedy decode.
+            </p>
+          </article>
+          <article class="principle-card">
+            <div class="principle-num">02 &middot; TWO BOTTLENECKS</div>
+            <h3>Prefill is compute; decode is memory</h3>
+            <p>
+              Reading the prompt processes all tokens in parallel—large matrix-matrix math. Generating
+              each new token feeds only <em>one</em> vector at a time, forcing your hardware to stream
+              gigabytes of weights from RAM/VRAM just to produce a single word.
+            </p>
+          </article>
+          <article class="principle-card">
+            <div class="principle-num">03 &middot; HARD PARITY</div>
+            <h3>Grade against an oracle, layer by layer</h3>
+            <p>
+              <code>transformers.AutoModelForCausalLM</code> is banned inside <code>src/</code> and
+              used strictly inside <code>tests/</code> as a read-only answer key. If a single sign,
+              bias, or RoPE angle is wrong, we catch it numerically before optimizing anything.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Module 1: Autoregressive Loop & KV Cache Playground -->
+    <section id="module-kv-cache" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">01 / Phase 2 Preview &middot; Autoregressive Decode</div>
+          <h2>Autoregressive Loop &amp; KV Cache Playground</h2>
+          <p class="chapter-intro">
+            Because a causal mask prevents past tokens from seeing future ones, their Key (<code>K</code>)
+            and Value (<code>V</code>) vectors never change once computed. Step through
+            <code>"The cat sat on the"</code> below to watch naive re-reading do <strong>O(N&sup2;)</strong>
+            work while KV caching computes each new token exactly once.
+          </p>
+        </div>
+
+        <div class="lab-card reveal">
+          <div class="lab-toolbar">
+            <div class="lab-title">LAB 01 &middot; prompt = "The cat sat on the"</div>
+            <div class="lab-controls">
+              <button id="kv-step-btn" type="button" class="btn btn-primary btn-sm">Step Next Token</button>
+              <button id="kv-auto-btn" type="button" class="btn btn-sm">Auto-Play</button>
+              <button id="kv-reset-btn" type="button" class="btn btn-sm">Reset</button>
+            </div>
+          </div>
+
+          <div class="lab-body">
+            <div class="metrics-row">
+              <div class="metric-box">
+                <div class="metric-label">Decode Step</div>
+                <div id="kv-step-count" class="metric-val">0 / 8</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Naive Token-Ops</div>
+                <div id="kv-naive-ops" class="metric-val amber">0</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">KV-Cached Token-Ops</div>
+                <div id="kv-cache-ops" class="metric-val cyan">0</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Work Saved</div>
+                <div id="kv-saved-pct" class="metric-val emerald">0.0%</div>
+              </div>
+            </div>
+
+            <div class="kv-compare-grid">
+              <div class="kv-pane">
+                <div class="kv-pane-head">
+                  <h3>Naive Re-read (Phase 1)</h3>
+                  <span class="kv-badge amber">O(N&sup2;) recompute</span>
+                </div>
+                <div id="kv-naive-tokens" class="token-strip" aria-live="polite"></div>
+                <div class="op-meter">
+                  <div class="op-meter-meta">
+                    <span>This step recomputes</span>
+                    <span id="kv-naive-last">0 tokens</span>
+                  </div>
+                  <div class="meter-track">
+                    <div id="kv-naive-bar" class="meter-fill amber" style="width: 0%;"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="kv-pane">
+                <div class="kv-pane-head">
+                  <h3>KV Cached (Phase 2)</h3>
+                  <span class="kv-badge cyan">Prefill + 1-tok Decode</span>
+                </div>
+                <div id="kv-cache-tokens" class="token-strip" aria-live="polite"></div>
+                <div class="op-meter">
+                  <div class="op-meter-meta">
+                    <span>This step computes</span>
+                    <span id="kv-cache-last">0 tokens</span>
+                  </div>
+                  <div class="meter-track">
+                    <div id="kv-cache-bar" class="meter-fill cyan" style="width: 0%;"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="kv-legend">
+              <span><i class="legend-dot" style="background: var(--amber);"></i>Recomputed wastefully</span>
+              <span><i class="legend-dot" style="background: var(--emerald);"></i>Fetched free from KV cache</span>
+              <span><i class="legend-dot" style="background: var(--cyan);"></i>Computed once (new token / prefill)</span>
+            </div>
+
+            <div id="kv-log" class="kv-log">
+              Press <strong>Step Next Token</strong> to run Prefill on the 5 prompt tokens.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Module 2: Interactive Tensor Shape & GQA Visualizer -->
+    <section id="module-gqa" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">02 / Architecture Geometry &middot; Grouped-Query Attention</div>
+          <h2>Interactive Tensor Shape &amp; GQA Visualizer</h2>
+          <p class="chapter-intro">
+            Tracking tensor dimensions is most of writing an inference engine. Adjust batch size
+            (<code>B</code>), sequence length (<code>S</code>), query heads (<code>H<sub>q</sub></code>),
+            and key/value heads (<code>H<sub>kv</sub></code>) to see how <code>(B, S, D)</code> splits
+            and why sharing KV heads cuts cache memory dramatically.
+          </p>
+        </div>
+
+        <div class="lab-card reveal">
+          <div class="lab-toolbar">
+            <div class="lab-title">LAB 02 &middot; Grouped-Query Attention (GQA)</div>
+            <div class="lab-controls">
+              <div class="seg-group" id="gqa-presets" role="group" aria-label="Model presets">
+                <button type="button" class="seg-btn active" data-preset="qwen05">Qwen2.5-0.5B</button>
+                <button type="button" class="seg-btn" data-preset="qwen15">Qwen2.5-1.5B</button>
+                <button type="button" class="seg-btn" data-preset="llama8">Llama-3 8B</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lab-body">
+            <div class="controls-grid">
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label for="gqa-b">Batch Size (<code>B</code>)</label>
+                  <span id="gqa-b-val" class="slider-val">1</span>
+                </div>
+                <input id="gqa-b" type="range" min="1" max="16" step="1" value="1" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label for="gqa-s">Sequence Length (<code>S</code>)</label>
+                  <span id="gqa-s-val" class="slider-val">16</span>
+                </div>
+                <input id="gqa-s" type="range" min="1" max="1024" step="1" value="16" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label>Query Heads (<code>H<sub>q</sub></code>)</label>
+                  <span id="gqa-hq-val" class="slider-val">14</span>
+                </div>
+                <div id="gqa-hq-btns" class="seg-group" role="group" aria-label="Query heads"></div>
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label>KV Heads (<code>H<sub>kv</sub></code>, must divide <code>H<sub>q</sub></code>)</label>
+                  <span id="gqa-hkv-val" class="slider-val">2</span>
+                </div>
+                <div id="gqa-hkv-btns" class="seg-group" role="group" aria-label="KV heads"></div>
+              </div>
+            </div>
+
+            <div class="shape-pipeline">
+              <div class="shape-box">
+                <div class="shape-box-label">Input Residual Stream</div>
+                <div id="shape-in" class="shape-box-val">(1, 16, 896)</div>
+                <div class="proof-stat-sub mono" id="shape-in-sub">D = 14 &times; 64</div>
+              </div>
+              <div class="shape-arrow">&rarr;</div>
+              <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem;">
+                <div class="shape-box">
+                  <div class="shape-box-label">Query Tensor (Q)</div>
+                  <div id="shape-q" class="shape-box-val cyan">(1, 14, 16, 64)</div>
+                  <div class="proof-stat-sub mono" id="shape-q-sub">after transpose(1,2)</div>
+                </div>
+                <div class="shape-box">
+                  <div class="shape-box-label">Key &amp; Value (K, V)</div>
+                  <div id="shape-kv" class="shape-box-val amber">(1, 2, 16, 64)</div>
+                  <div class="proof-stat-sub mono" id="shape-kv-sub">each cache tensor</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="metrics-row">
+              <div class="metric-box">
+                <div class="metric-label">Group Ratio</div>
+                <div id="gqa-ratio" class="metric-val cyan">7 : 1</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">GQA KV RAM (FP16)</div>
+                <div id="gqa-ram" class="metric-val emerald">0.19 MB</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Standard MHA RAM</div>
+                <div id="gqa-mha-ram" class="metric-val amber">1.31 MB</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">KV Memory Saved</div>
+                <div id="gqa-savings" class="metric-val emerald">85.7%</div>
+              </div>
+            </div>
+
+            <div class="svg-well">
+              <svg id="gqa-svg" viewBox="0 0 820 210" role="img" aria-label="Query heads mapped to shared KV heads"></svg>
+            </div>
+            <p class="gqa-note" id="gqa-caption">
+              Hover any KV head box above to highlight the exact Query heads that share its cached Key/Value vectors.
+              When <code>H<sub>kv</sub> = H<sub>q</sub></code>, GQA becomes standard Multi-Head Attention (MHA).
+              When <code>H<sub>kv</sub> = 1</code>, it becomes Multi-Query Attention (MQA).
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Module 3: Quantization Precision & Memory Sandbox -->
+    <section id="module-quant" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">03 / Phase 4 &amp; 5 Bridge &middot; Memory Bandwidth</div>
+          <h2>Quantization Precision &amp; Memory Sandbox</h2>
+          <p class="chapter-intro">
+            During decode, hardware spends most of its time reading weights from RAM/VRAM.
+            Shrinking numbers from 16-bit floats to 8-bit or 4-bit integers saves gigabytes—at the
+            cost of small rounding errors and one surprising eager-PyTorch slowdown trap.
+          </p>
+        </div>
+
+        <div class="lab-card reveal">
+          <div class="lab-toolbar">
+            <div class="lab-title">LAB 03 &middot; Weight Compression &amp; Rounding Error</div>
+            <div class="lab-controls">
+              <div class="seg-group" id="quant-model-btns" role="group" aria-label="Model size">
+                <button type="button" class="seg-btn active" data-model="1.5b">1.5B Model</button>
+                <button type="button" class="seg-btn" data-model="0.5b">0.5B Model</button>
+              </div>
+              <div class="seg-group" id="quant-prec-btns" role="group" aria-label="Precision">
+                <button type="button" class="seg-btn" data-prec="fp32">FP32</button>
+                <button type="button" class="seg-btn" data-prec="fp16">FP16</button>
+                <button type="button" class="seg-btn active-amber" data-prec="int8">INT8</button>
+                <button type="button" class="seg-btn" data-prec="int4">INT4</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lab-body">
+            <div class="metrics-row">
+              <div class="metric-box">
+                <div class="metric-label">Linear Weights Only</div>
+                <div id="q-linear-gb" class="metric-val amber">1.31 GB</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Total Checkpoint</div>
+                <div id="q-total-gb" class="metric-val">1.78 GB</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Linear Drop vs FP16</div>
+                <div id="q-drop-pct" class="metric-val emerald">-49.9%</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">All-Uniform Footprint</div>
+                <div id="q-uniform-gb" class="metric-val cyan">1.55 GB</div>
+              </div>
+            </div>
+
+            <div class="mem-stack">
+              <div class="mem-bar-outer" aria-label="Weight memory breakdown bar">
+                <div id="q-bar-linear" class="mem-seg" style="background: var(--amber); width: 25%;"></div>
+                <div id="q-bar-scales" class="mem-seg" style="background: var(--cyan); width: 0.5%;"></div>
+                <div id="q-bar-embed" class="mem-seg" style="background: rgba(255,255,255,0.22); width: 10%;"></div>
+              </div>
+              <div class="mem-legend" id="q-mem-legend"></div>
+            </div>
+
+            <div class="lab-toolbar" style="border: 1px solid var(--border); border-radius: var(--radius-sm);">
+              <div class="lab-controls">
+                <label class="checkbox-label">
+                  <input id="q-outlier" type="checkbox" checked />
+                  Inject outlier weight (<code>+6.40</code>)
+                </label>
+                <div class="seg-group" id="q-scope-btns" role="group" aria-label="Scaling scope">
+                  <button type="button" class="seg-btn active" data-scope="group">Group-4 Scale</button>
+                  <button type="button" class="seg-btn" data-scope="row">Single Row Scale</button>
+                </div>
+              </div>
+              <button id="q-rand-btn" type="button" class="btn btn-sm">Randomize Weights</button>
+            </div>
+
+            <div class="data-table-wrap">
+              <table class="data-table" id="q-table"></table>
+            </div>
+
+            <div id="q-err-summary" class="kv-log"></div>
+
+            <!-- Honest Phase 4 Eager Trap vs Phase 5 Triton SRAM -->
+            <div class="trap-callout">
+              <div class="trap-col">
+                <h4 class="amber">Phase 4 Trap: Eager PyTorch INT4 Can Be Slower</h4>
+                <div class="trap-flow">
+                  HBM read INT4 &rarr; unpack &rarr; <strong>write temp FP16 to HBM</strong><br />
+                  &rarr; <strong>re-read temp FP16</strong> &rarr; matmul &rarr; write output
+                </div>
+                <p>
+                  Compression cuts VRAM by ~74% on linear weights, yet plain PyTorch materializes an
+                  entire unpacked FP16 matrix in memory before multiplying. That extra round-trip can
+                  make INT4 slower than native FP16—which Phase 4 measures honestly in
+                  <code>BENCHMARKS.md</code>.
+                </p>
+              </div>
+              <div class="trap-col">
+                <h4 class="emerald">Phase 5 Fix: Fused Triton Kernel in SRAM</h4>
+                <div class="trap-flow">
+                  HBM read INT4 once &rarr; [<strong>SRAM: unpack + scale + dot</strong>]<br />
+                  &rarr; write final output only
+                </div>
+                <p>
+                  A custom Triton kernel keeps dequantization inside tiny, blazing-fast on-chip
+                  registers/SRAM. The unpacked FP16 matrix never touches HBM at all—finally turning
+                  4-bit compression into higher tokens/sec and higher achieved GB/s.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Module 4: Interactive 5-Phase Roadmap & Verification Gates -->
+    <section id="module-roadmap" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">04 / Gate-Driven Engineering</div>
+          <h2>5-Phase Roadmap &amp; Verification Gates</h2>
+          <p class="chapter-intro">
+            We never write Phase <em>N+1</em> until Phase <em>N</em> passes its numerical or
+            benchmark gate with printed terminal proof. Expand any phase to inspect its exact
+            input, output, verification gate, and serving metric.
+          </p>
+        </div>
+
+        <div id="roadmap-list" class="roadmap-list reveal"></div>
+      </div>
+    </section>
+
+    <!-- Module 5: Layer-by-Layer Error Amplification Demo -->
+    <section id="module-error-amp" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">05 / Debugging Transformers Like a Systems Engineer</div>
+          <h2>Layer-by-Layer Error Amplification Demo</h2>
+          <p class="chapter-intro">
+            Looking only at final logits tells you <em>something</em> broke—never <em>where</em>.
+            A tiny bug at Layer 4 compounds through every residual and softmax layer downstream.
+            Inject a bug below and compare guessing blindly against teacher-forced binary search.
+          </p>
+        </div>
+
+        <div class="lab-card reveal">
+          <div class="lab-toolbar">
+            <div class="lab-title">LAB 05 &middot; 28-Layer Decoder (Qwen2.5-1.5B Scale)</div>
+            <div class="lab-controls">
+              <div class="seg-group" id="err-mode-btns" role="group" aria-label="Debugging mode">
+                <button type="button" class="seg-btn active" data-mode="probe">Teacher-Forced Probe</button>
+                <button type="button" class="seg-btn" data-mode="final">End-to-End Only</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lab-body">
+            <div class="controls-grid">
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label for="err-layer">Inject Bug at Layer <code>N</code></label>
+                  <span id="err-layer-val" class="slider-val">Layer 7</span>
+                </div>
+                <input id="err-layer" class="coral-range" type="range" min="1" max="28" step="1" value="7" />
+              </div>
+
+              <div class="slider-field">
+                <div class="slider-head">
+                  <label for="err-mag">Initial Bug Magnitude</label>
+                  <span id="err-mag-val" class="slider-val">2.0e-4</span>
+                </div>
+                <input id="err-mag" class="amber-range" type="range" min="-5" max="-2" step="0.1" value="-3.7" />
+              </div>
+            </div>
+
+            <div class="metrics-row">
+              <div class="metric-box">
+                <div class="metric-label">First Failing Layer</div>
+                <div id="err-first-fail" class="metric-val coral">Layer 7</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Final Logit Error (L28)</div>
+                <div id="err-final-val" class="metric-val amber">0.000</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Amplification Factor</div>
+                <div id="err-amp-mult" class="metric-val coral">1&times;</div>
+              </div>
+              <div class="metric-box">
+                <div class="metric-label">Checks to Locate</div>
+                <div id="err-checks" class="metric-val cyan">5 probes</div>
+              </div>
+            </div>
+
+            <div class="svg-well">
+              <svg id="err-svg" viewBox="0 0 820 260" role="img" aria-label="Layer-by-layer error amplification chart"></svg>
+            </div>
+
+            <div id="err-trace-wrap" class="probe-trace"></div>
+
+            <div id="err-explain" class="kv-log"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- How to Read This Repo -->
+    <section id="reading-guide" class="chapter">
+      <div class="container">
+        <div class="chapter-header reveal">
+          <div class="chapter-index">06 / Guided Tour</div>
+          <h2>How to Read the Repository</h2>
+          <p class="chapter-intro">
+            Start with Phase 1 in this order—each file is short, typed, and written to explain
+            <em>why</em> the abstraction exists before showing the math.
+          </p>
+        </div>
+
+        <div class="reading-grid reveal">
+          <div class="reading-step">
+            <span class="reading-idx">01</span>
+            <div>
+              <h3>src/llm_engine/config.py</h3>
+              <p>Learn how raw JSON model geometry becomes a validated dataclass supporting both 0.5B and 1.5B checkpoints.</p>
+            </div>
+          </div>
+          <div class="reading-step">
+            <span class="reading-idx">02</span>
+            <div>
+              <h3>src/llm_engine/weights.py</h3>
+              <p>See the binary <code>.safetensors</code> layout and zero-copy header auditing for all 290 BF16 tensors.</p>
+            </div>
+          </div>
+          <div class="reading-step">
+            <span class="reading-idx">03</span>
+            <div>
+              <h3>src/llm_engine/layers.py</h3>
+              <p>Read RMSNorm (FP32 upcast), RoPE (clock rotations), GQA (head sharing), and SwiGLU side by side.</p>
+            </div>
+          </div>
+          <div class="reading-step">
+            <span class="reading-idx">04</span>
+            <div>
+              <h3>src/llm_engine/model.py</h3>
+              <p>Follow the full decoder pass, strict 1:1 weight binding, tied embeddings, and the naive generation loop.</p>
+            </div>
+          </div>
+          <div class="reading-step">
+            <span class="reading-idx">05</span>
+            <div>
+              <h3>tests/test_parity.py</h3>
+              <p>Inspect the AST import audit and FP32 HuggingFace oracle check proving <code>0.000e+00</code> error.</p>
+            </div>
+          </div>
+          <div class="reading-step">
+            <span class="reading-idx">06</span>
+            <div>
+              <h3>kv_cache / paged_attention / quantize / kernels</h3>
+              <p>Browse typed Phase 2–5 interface scaffolds documenting what comes next behind each gate.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>From-Scratch LLM Inference &amp; Quantization Engine &middot; Pure HTML/CSS/JS</span>
+      <span>
+        <a href="https://github.com/OnlineBunker/llm-inference-engine" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+        &nbsp;&middot;&nbsp;
+        <a href="#top">Back to top &uarr;</a>
+      </span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
