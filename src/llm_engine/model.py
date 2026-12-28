@@ -25,24 +25,29 @@ import torch
 import torch.nn as nn
 
 from llm_engine.config import ModelConfig
+from llm_engine.kv_cache import KVCache, sample_next_token
 from llm_engine.layers import DecoderLayer, RMSNorm, RotaryEmbedding
 from llm_engine.weights import load_weights
 
 
 def build_causal_mask(
-    seq_len: int, dtype: torch.dtype, device: torch.device
+    seq_len: int,
+    dtype: torch.dtype,
+    device: torch.device,
+    start_pos: int = 0,
 ) -> torch.Tensor:
-    """Create an additive upper-triangular causal attention mask ``[1, 1, S, S]``.
+    """Create an additive causal attention mask ``[1, 1, seq_len, start_pos + seq_len]``.
 
-    Positions strictly above the main diagonal hold ``-inf`` so ``softmax``
-    assigns *exactly* ``0.0`` attention weight to future tokens.
+    Positions strictly above the shifted diagonal ``start_pos + 1`` hold ``-inf``
+    so ``softmax`` assigns *exactly* ``0.0`` attention weight to future tokens.
     """
-    mask = torch.full((seq_len, seq_len), float("-inf"), dtype=dtype, device=device)
-    return mask.triu(diagonal=1).unsqueeze(0).unsqueeze(0)
+    total_len = start_pos + seq_len
+    mask = torch.full((seq_len, total_len), float("-inf"), dtype=dtype, device=device)
+    return mask.triu(diagonal=start_pos + 1).unsqueeze(0).unsqueeze(0)
 
 
 class Qwen2Model(nn.Module):
-    """From-scratch Qwen2 causal language model (Phase 1 reference runtime)."""
+    """From-scratch Qwen2 causal language model (Phase 1 + Phase 2 KV cache)."""
 
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
@@ -62,8 +67,11 @@ class Qwen2Model(nn.Module):
         self,
         input_ids: torch.Tensor,
         position_ids: torch.Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        start_pos: int = 0,
+        last_token_only: bool = False,
     ) -> torch.Tensor:
-        """Compute full-sequence next-token logits ``[batch, seq_len, vocab_size]``."""
+        """Compute next-token logits ``[batch, seq_len (or 1), vocab_size]``."""
         if input_ids.ndim != 2:
             raise ValueError(
                 f"Expected input_ids of shape [batch, seq_len], got {tuple(input_ids.shape)}."
@@ -71,7 +79,9 @@ class Qwen2Model(nn.Module):
         bsz, seq_len = input_ids.shape
         if position_ids is None:
             position_ids = (
-                torch.arange(seq_len, device=input_ids.device, dtype=torch.long)
+                torch.arange(
+                    start_pos, start_pos + seq_len, device=input_ids.device, dtype=torch.long
+                )
                 .unsqueeze(0)
                 .expand(bsz, -1)
             )
@@ -79,13 +89,28 @@ class Qwen2Model(nn.Module):
         hidden_states = self.embed_tokens(input_ids)
         position_embeddings = self.rotary_emb(position_ids, dtype=hidden_states.dtype)
         attention_mask = (
-            build_causal_mask(seq_len, dtype=hidden_states.dtype, device=hidden_states.device)
+            build_causal_mask(
+                seq_len,
+                dtype=hidden_states.dtype,
+                device=hidden_states.device,
+                start_pos=start_pos,
+            )
             if seq_len > 1
             else None
         )
 
-        for layer in self.layers:
-            hidden_states = layer(hidden_states, position_embeddings, attention_mask)
+        for layer_idx, layer in enumerate(self.layers):
+            hidden_states = layer(
+                hidden_states,
+                position_embeddings,
+                attention_mask,
+                kv_cache=kv_cache,
+                layer_idx=layer_idx,
+                start_pos=start_pos,
+            )
+
+        if last_token_only:
+            hidden_states = hidden_states[:, -1:, :]
 
         hidden_states = self.norm(hidden_states)
         logits = self.lm_head(hidden_states)
@@ -214,3 +239,91 @@ class Qwen2Model(nn.Module):
             if eos_token_id is not None and torch.all(next_token == eos_token_id):
                 break
         return generated
+
+    @torch.inference_mode()
+    def prefill(
+        self,
+        input_ids: torch.Tensor,
+        kv_cache: KVCache,
+    ) -> torch.Tensor:
+        """Phase 2 Prefill: process the full prompt once and populate ``kv_cache``."""
+        kv_cache.reset()
+        return self.forward(
+            input_ids,
+            kv_cache=kv_cache,
+            start_pos=0,
+            last_token_only=True,
+        )
+
+    @torch.inference_mode()
+    def decode_step(
+        self,
+        next_token_id: torch.Tensor,
+        kv_cache: KVCache,
+    ) -> torch.Tensor:
+        """Phase 2 Decode: advance generation by exactly 1 token using ``kv_cache``."""
+        if next_token_id.ndim != 2 or next_token_id.shape[1] != 1:
+            raise ValueError(
+                f"Expected next_token_id of shape [batch, 1], got {tuple(next_token_id.shape)}."
+            )
+        return self.forward(
+            next_token_id,
+            kv_cache=kv_cache,
+            start_pos=kv_cache.seq_len,
+            last_token_only=True,
+        )
+
+    @torch.inference_mode()
+    def generate(
+        self,
+        input_ids: torch.Tensor,
+        max_new_tokens: int,
+        temperature: float = 0.0,
+        top_p: float = 1.0,
+        eos_token_id: int | None = None,
+        generator: torch.Generator | None = None,
+        kv_cache: KVCache | None = None,
+    ) -> torch.Tensor:
+        """Generate tokens with Prefill/Decode split, KV caching, and sampling."""
+        if input_ids.ndim != 2:
+            raise ValueError(
+                f"Expected input_ids of shape [batch, seq_len], got {tuple(input_ids.shape)}."
+            )
+        if max_new_tokens < 0:
+            raise ValueError(f"max_new_tokens must be >= 0, got {max_new_tokens}.")
+        if max_new_tokens == 0:
+            return input_ids.clone()
+
+        bsz, prompt_len = input_ids.shape
+        total_len = prompt_len + max_new_tokens
+        if kv_cache is None:
+            kv_cache = KVCache(
+                self.config,
+                batch_size=bsz,
+                max_seq_len=total_len,
+                dtype=self.embed_tokens.weight.dtype,
+                device=input_ids.device,
+            )
+        elif kv_cache.batch_size != bsz or kv_cache.max_seq_len < total_len:
+            raise ValueError(
+                f"Provided kv_cache (batch={kv_cache.batch_size}, max_seq_len={kv_cache.max_seq_len}) "
+                f"cannot hold (batch={bsz}, total_len={total_len})."
+            )
+
+        logits = self.prefill(input_ids, kv_cache)
+        next_token = sample_next_token(
+            logits, temperature=temperature, top_p=top_p, generator=generator
+        )
+        generated_tokens: list[torch.Tensor] = [next_token]
+
+        if not (eos_token_id is not None and torch.all(next_token == eos_token_id)):
+            for _ in range(max_new_tokens - 1):
+                logits = self.decode_step(next_token, kv_cache)
+                next_token = sample_next_token(
+                    logits, temperature=temperature, top_p=top_p, generator=generator
+                )
+                generated_tokens.append(next_token)
+                if eos_token_id is not None and torch.all(next_token == eos_token_id):
+                    break
+
+        return torch.cat([input_ids, *generated_tokens], dim=1)

@@ -21,12 +21,16 @@ small set of mathematical primitives dozens of times:
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from llm_engine.config import ModelConfig
+
+if TYPE_CHECKING:
+    from llm_engine.kv_cache import KVCache
 
 
 class RMSNorm(nn.Module):
@@ -181,6 +185,9 @@ class GroupedQueryAttention(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        layer_idx: int | None = None,
+        start_pos: int = 0,
     ) -> torch.Tensor:
         bsz, seq_len, _ = hidden_states.shape
 
@@ -188,8 +195,15 @@ class GroupedQueryAttention(nn.Module):
         k = self.k_proj(hidden_states).view(bsz, seq_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(hidden_states).view(bsz, seq_len, self.num_kv_heads, self.head_dim).transpose(1, 2)
 
+        # Rotate Q and K *before* caching so stored keys already carry their
+        # exact absolute positions when future decode steps attend to them.
         cos, sin = position_embeddings
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
+
+        if kv_cache is not None:
+            if layer_idx is None:
+                raise ValueError("layer_idx must be provided when kv_cache is not None.")
+            k, v = kv_cache.update(layer_idx, k, v, start_pos=start_pos)
 
         k = repeat_kv(k, self.num_kv_groups)
         v = repeat_kv(v, self.num_kv_groups)
@@ -244,10 +258,20 @@ class DecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         position_embeddings: tuple[torch.Tensor, torch.Tensor],
         attention_mask: torch.Tensor | None = None,
+        kv_cache: KVCache | None = None,
+        layer_idx: int | None = None,
+        start_pos: int = 0,
     ) -> torch.Tensor:
         residual = hidden_states
         hidden_states = self.input_layernorm(hidden_states)
-        hidden_states = self.self_attn(hidden_states, position_embeddings, attention_mask)
+        hidden_states = self.self_attn(
+            hidden_states,
+            position_embeddings,
+            attention_mask,
+            kv_cache=kv_cache,
+            layer_idx=layer_idx,
+            start_pos=start_pos,
+        )
         hidden_states = residual + hidden_states
 
         residual = hidden_states

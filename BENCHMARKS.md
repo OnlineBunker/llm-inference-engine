@@ -47,7 +47,39 @@ Pass threshold: `max(abs(engine_logits - hf_logits)) < 1e-4`
 ---
 
 ## Milestone 2: KV Cache & Prefill/Decode Split
-_Not started._
+**Status:** PASS (`tests/test_kv_cache.py`: `5 passed in 66.54s`; `tests/test_parity.py` regression: `6 passed in 36.19s`, `0.000e+00`)
+
+### Token-for-Token & Per-Step Logit Parity (`Qwen/Qwen2.5-0.5B`, FP32)
+- **3-prompt 16-token greedy match (`generate()` vs `generate_naive()`):** `exact_match=True` on all 3 prompts:
+  - `"The capital of France is"` → `True`
+  - `"def fibonacci(n):\n    if n <= 1:\n        return n\n    return"` → `True`
+  - `"Explain in one sentence why 2 + 2 = 4:"` → `True`
+- **Per-step logit parity on Prompt 1 (prefill + 5 decode steps):**
+  - Decode step 1: `2.193e-05`
+  - Decode step 2: `2.050e-05`
+  - Decode step 3: `1.383e-05`
+  - Decode step 4: `1.907e-05`
+  - Decode step 5: `1.717e-05`
+  - **Max diff:** `2.193e-05` (`< 1e-4`; tiny FP32 GEMM vs. GEMV reduction-order difference)
+
+### Speedup Gate (`tests/test_kv_cache.py`, FP32, CPU, `P=256, G=24`)
+- **KV cache size (FP32, `max_seq_len=280`):** `6.88 MB`
+- **Naive total:** `17.852 s` (`743.83 ms/tok`)
+- **Cached TTFT:** `493.47 ms`
+- **Cached TPOT:** `65.86 ms/tok` (`15.18 tok/s`)
+- **Cached total:** `2.008 s`
+- **Decode speedup:** **`11.29x`** (gate `>= 5.00x`) · **Total speedup:** **`8.89x`** · **Exact match:** `True`
+
+### Standardized Benchmark (`scripts/benchmark.py --repo-id Qwen/Qwen2.5-0.5B --include-short`)
+
+| Case | Prompt (P) | New (G) | Naive ms/tok | TTFT (ms) | TPOT (ms) | Decode tok/s | Total Speedup | Decode Speedup | KV Cache | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Short (Phase 1 baseline) | 5 | 20 | 148.75 | 144.22 | 64.44 | 15.52 | 2.17x | 2.31x | 0.61 MB | EXACT MATCH |
+| Long (P=256) | 256 | 32 | 809.16 | 507.91 | 63.48 | 15.75 | 10.46x | 12.75x | 7.08 MB | EXACT MATCH |
+
+- **Short totals:** `naive_total=2.975s (6.72 tok/s)`, `cached_total=1.369s (decode=1224.4 ms)`
+- **Long totals:** `naive_total=25.893s (1.24 tok/s)`, `cached_total=2.476s (decode=1968.0 ms)`
+- **Takeaway:** TPOT stays flat at `~63–66 ms/tok` (`~15.5 tok/s`) from `P=5` to `P=256` because single-token decode is memory-bandwidth-bound streaming `1.976 GB` of FP32 weights on every token.
 
 ---
 
