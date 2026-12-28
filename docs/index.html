@@ -58,35 +58,35 @@
             </div>
           </div>
 
-          <aside class="proof-card reveal" aria-label="Phase 1 verification summary">
+          <aside class="proof-card reveal" aria-label="Phases 1 and 2 verification summary">
             <div class="proof-bar">
-              <span>scripts/verify_parity.py</span>
-              <span class="proof-status">PHASE 1 VERIFIED</span>
+              <span>scripts/benchmark.py</span>
+              <span class="proof-status">PHASES 1–2 VERIFIED</span>
             </div>
             <div class="proof-body">
               <div>
                 <div class="proof-stat-label">FP32 Logit Diff</div>
                 <div class="proof-stat-value emerald">0.000e+00</div>
-                <div class="proof-stat-sub">Gate: &lt; 1.0e-4 on 3 prompts</div>
+                <div class="proof-stat-sub">Phase 1 gate &lt; 1e-4</div>
               </div>
               <div>
-                <div class="proof-stat-label">Weights Audited</div>
-                <div class="proof-stat-value">290</div>
-                <div class="proof-stat-sub">494M params &middot; BF16</div>
+                <div class="proof-stat-label">KV-Cache Speedup</div>
+                <div class="proof-stat-value emerald">12.75&times;</div>
+                <div class="proof-stat-sub">P=256 decode &middot; EXACT MATCH</div>
               </div>
               <div>
-                <div class="proof-stat-label">5-Tok Prefill (CPU)</div>
-                <div class="proof-stat-value">95.81 ms</div>
-                <div class="proof-stat-sub">FP32 &middot; warmed forward</div>
+                <div class="proof-stat-label">Cached TPOT (CPU)</div>
+                <div class="proof-stat-value">63.48 ms</div>
+                <div class="proof-stat-sub">15.75 tok/s &middot; flat vs naive</div>
               </div>
               <div>
-                <div class="proof-stat-label">Naive Decode (M1)</div>
-                <div class="proof-stat-value amber">7.87 tok/s</div>
-                <div class="proof-stat-sub">127.03 ms/tok baseline</div>
+                <div class="proof-stat-label">KV Cache (288 tok)</div>
+                <div class="proof-stat-value">7.08 MB</div>
+                <div class="proof-stat-sub">FP32 &middot; 7&times; smaller via GQA</div>
               </div>
             </div>
             <div class="proof-footer">
-              &gt; pytest tests/test_parity.py &nbsp;<span>6 passed in 19.27s</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
+              &gt; pytest tests/test_parity.py tests/test_kv_cache.py &nbsp;<span>11 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
             </div>
           </aside>
         </div>

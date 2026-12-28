@@ -52,7 +52,7 @@ Zero bundler, zero framework—pure HTML, CSS, and vanilla JS served directly vi
 | Phase | Focus | Key Concept | Serving Metric | Gate | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | Weight Loader & Raw Decoder | Safetensors, RMSNorm, RoPE, GQA, SwiGLU | Max logit diff | `max \|diff\| < 1e-4` in FP32 | **Verified (`0.000e+00`)** |
-| **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | Scaffold ready |
+| **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | **Verified (`12.75×` decode)** |
 | **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | Scaffold ready |
 | **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | Scaffold ready |
 | **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Scaffold ready (GPU) |
@@ -69,6 +69,15 @@ Run on CPU (`Intel Xeon Platinum 8581C`, 4 vCPUs, 15 GiB RAM, `PyTorch 2.16.0+cp
 | Warmed single forward pass (5 tok / 22 tok) | `95.81 ms` / `142.98 ms` |
 | 20-token `generate_naive()` baseline | `2.541 s` total · `127.03 ms/tok` · `7.87 tok/s` |
 | FP32 unique parameter RAM | `1.976 GB` |
+
+### Measured Phase 2 Results (`scripts/benchmark.py`, `BENCHMARKS.md`)
+
+| Case | Prompt (P) | New (G) | Naive ms/tok | TTFT (ms) | TPOT (ms) | Decode tok/s | Total Speedup | Decode Speedup | KV Cache | Parity |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Short (Phase 1 baseline) | 5 | 20 | 148.75 | 144.22 | 64.44 | 15.52 | 2.17x | 2.31x | 0.61 MB | EXACT MATCH |
+| Long (`P=256`) | 256 | 32 | 809.16 | 507.91 | 63.48 | 15.75 | 10.46x | 12.75x | 7.08 MB | EXACT MATCH |
+
+- `tests/test_kv_cache.py`: `5 passed in 66.54s` (`exact_match=True` on all 3 prompts, max per-step logit diff `2.193e-05`, `11.29x` decode speedup at `P=256, G=24`).
 
 ---
 
@@ -88,6 +97,12 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 
 # 2. Verify AST import constraints, unit tests, and FP32 parity vs Hugging Face oracle
 .venv/bin/python scripts/verify_parity.py
+
+# 3. Verify Phase 2 KV cache parity & >=5x decode speedup gate
+.venv/bin/pytest -v -s tests/test_kv_cache.py
+
+# 4. Run standardized Phase 1 vs. Phase 2 TTFT/TPOT benchmark
+.venv/bin/python scripts/benchmark.py --repo-id Qwen/Qwen2.5-0.5B --include-short
 ```
 
 To preview the interactive website locally:
@@ -106,9 +121,10 @@ If this is your first inference engine, read files in this exact order—each mo
 1. [`src/llm_engine/config.py`](src/llm_engine/config.py) — Immutable `ModelConfig` parsed from `config.json` (why we never hardcode `896` or `14`).
 2. [`src/llm_engine/weights.py`](src/llm_engine/weights.py) — Binary `.safetensors` header parsing, Qwen2 QKV bias checks, and zero-copy auditing.
 3. [`src/llm_engine/layers.py`](src/llm_engine/layers.py) — `RMSNorm` (FP32 upcasting), `RotaryEmbedding` (clock-hand positions), `GroupedQueryAttention`, `SwiGLU`, and `DecoderLayer`.
-4. [`src/llm_engine/model.py`](src/llm_engine/model.py) — Full forward pass, strict 1:1 weight accounting, tied-embedding re-bind protection, and the intentionally slow `generate_naive()` baseline.
+4. [`src/llm_engine/model.py`](src/llm_engine/model.py) — Full forward pass, strict 1:1 weight accounting, tied-embedding re-bind protection, Prefill/Decode split, and the intentionally slow `generate_naive()` baseline.
 5. [`tests/test_parity.py`](tests/test_parity.py) — Automated proof that `src/` never imports wrappers and matches the oracle to `0.000e+00`.
-6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py), [`paged_attention.py`](src/llm_engine/paged_attention.py), [`quantize.py`](src/llm_engine/quantize.py), and [`kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffolds documenting Phases 2–5.
+6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py) & [`tests/test_kv_cache.py`](tests/test_kv_cache.py) — Pre-allocated KV cache, greedy/temperature/top-p sampling, and the `11.29x`–`12.75x` decode speedup proof.
+7. [`src/llm_engine/paged_attention.py`](src/llm_engine/paged_attention.py), [`quantize.py`](src/llm_engine/quantize.py), and [`kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffolds documenting Phases 3–5.
 
 ---
 

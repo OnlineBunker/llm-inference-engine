@@ -649,14 +649,16 @@
     {
       num: "PHASE 2",
       title: "KV Cache & Prefill / Decode Split",
-      status: "scaffold",
-      statusLabel: "Scaffold Ready",
-      metric: "TTFT & TPOT · 5×–10× Target",
+      status: "verified",
+      statusLabel: "Verified",
+      metric: "12.75× Decode · 63.48 ms TPOT",
       why: "Eliminate O(N²) recomputation in naive generation by memoizing past Keys and Values in pre-allocated tensors and adding clean sampling.",
       io: "Input: prompt_ids + temperature/top_p → Output: streamed token IDs via 1-token decode steps.",
-      files: "src/llm_engine/kv_cache.py, tests/test_kv_cache.py (next milestone)",
+      files: "src/llm_engine/kv_cache.py, layers.py, model.py, scripts/benchmark.py, tests/test_kv_cache.py",
       gate: "Exact token-for-token parity against Phase 1 generate_naive() AND measured 5×–10× decode speedup logged in BENCHMARKS.md.",
       servingMetric: "TTFT (Time To First Token, ms) and TPOT (Time Per Output Token, ms/tok).",
+      proof:
+        "MEASURED ON Qwen/Qwen2.5-0.5B (CPU, FP32): 3-prompt 16-tok greedy EXACT MATCH vs generate_naive() · max per-step logit diff=2.193e-05 · P=256, G=32: TTFT=507.91 ms, TPOT=63.48 ms/tok (15.75 tok/s) vs naive 809.16 ms/tok → 12.75× decode speedup (10.46× total) · KV cache=7.08 MB.",
     },
     {
       num: "PHASE 3",

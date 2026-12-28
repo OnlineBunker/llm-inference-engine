@@ -30,22 +30,24 @@ llm-inference-engine/
 │   ├── styles.css
 │   └── app.js
 ├── src/llm_engine/
-│   ├── __init__.py                  # Public Phase 1 exports
+│   ├── __init__.py                  # Public Phase 1 & 2 exports
 │   ├── config.py                    # Phase 1: ModelConfig dataclass parsed from config.json
 │   ├── weights.py                   # Phase 1: .safetensors auditor & loader
-│   ├── layers.py                    # Phase 1: RMSNorm, RoPE, GQA, SwiGLU, DecoderLayer
-│   ├── model.py                     # Phase 1: Full decoder forward pass & naive baseline
-│   ├── kv_cache.py                  # Phase 2 scaffold: Pre-allocated KV cache & Prefill/Decode split
+│   ├── layers.py                    # Phase 1 + 2: RMSNorm, RoPE, GQA (w/ KV cache), SwiGLU, DecoderLayer
+│   ├── model.py                     # Phase 1 + 2: Full decoder, Prefill/Decode split & naive baseline
+│   ├── kv_cache.py                  # Phase 2: Pre-allocated KV cache & sampling loop
 │   ├── paged_attention.py           # Phase 3 scaffold: 16-token block pool & continuous batching
 │   ├── quantize.py                  # Phase 4 scaffold: Per-channel INT8 & group-wise INT4
 │   └── kernels/
 │       └── __init__.py              # Phase 5 scaffold: Fused Triton GPU kernels
 ├── tests/
 │   ├── __init__.py
-│   └── test_parity.py               # Phase 1: AST import audit, unit tests & HF oracle parity
+│   ├── test_parity.py               # Phase 1: AST import audit, unit tests & HF oracle parity
+│   └── test_kv_cache.py             # Phase 2: KVCache units, exact token parity & >=5x speedup gate
 └── scripts/
     ├── inspect_weights.py           # CLI to audit .safetensors keys, shapes, and dtypes
-    └── verify_parity.py             # CLI wrapper running tests/test_parity.py
+    ├── verify_parity.py             # CLI wrapper running tests/test_parity.py
+    └── benchmark.py                 # Phase 2: Standardized TTFT, TPOT, speedup & KV RAM runner
 ```
 
 ---
@@ -60,13 +62,13 @@ llm-inference-engine/
   - Run `python scripts/verify_parity.py` (or `pytest -v -s tests/test_parity.py`) on at least 3 distinct prompts in FP32.
   - **Pass Criteria:** `max(abs(engine_logits - hf_logits)) < 1e-4` on the final token logits. *(Observed: `0.000e+00` across all 3 prompts.)*
 
-### Phase 2: KV Cache & Prefill/Decode Split *(Scaffold Ready)*
+### Phase 2: KV Cache & Prefill/Decode Split *(Verified)*
 - **Scope:**
   - Separate execution into **Prefill** (process full prompt in parallel) and **Decode** (generate 1 token at a time using pre-allocated K/V tensors).
   - Implement a clean greedy + temperature/top-p sampling loop.
 - **Verification Gate:**
   - Run `tests/test_kv_cache.py`.
-  - **Pass Criteria:** Exact token-for-token output match against Phase 1's naive loop AND a measured **5x–10x decode speedup** logged in `BENCHMARKS.md`.
+  - **Pass Criteria:** Exact token-for-token output match against Phase 1's naive loop AND a measured **5x–10x decode speedup** logged in `BENCHMARKS.md`. *(Observed: `EXACT MATCH` on all prompts, max per-step logit diff `2.193e-05`, `11.29x`–`12.75x` decode speedup at `P=256`, `63.48 ms/tok` TPOT.)*
 
 ### Phase 3: PagedAttention & Continuous Batching *(Scaffold Ready)*
 - **Scope:**
