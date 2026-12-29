@@ -663,14 +663,16 @@
     {
       num: "PHASE 3",
       title: "PagedAttention & Continuous Batching",
-      status: "scaffold",
-      statusLabel: "Scaffold Ready",
-      metric: "KV Waste % & req/sec",
+      status: "verified",
+      statusLabel: "Verified",
+      metric: "1.59× req/s · 65.6% Less KV",
       why: "Serve concurrent variable-length prompts without reserving huge wasted padding slots or letting short finished requests idle in a static batch.",
       io: "Input: async request queue with variable lengths → Output: interleaved multi-request token streams mapped via 16-token block tables.",
-      files: "src/llm_engine/paged_attention.py, tests/test_paged.py",
+      files: "src/llm_engine/paged_attention.py, layers.py, model.py, tests/test_paged.py",
       gate: "Outputs match single-request execution, near-zero internal KV waste (<16 tokens/req), and throughput gain (req/sec) over static batching.",
       servingMetric: "Throughput (req/sec) and KV-cache utilization / fragmentation waste (%).",
+      proof:
+        "MEASURED ON Qwen/Qwen2.5-0.5B (CPU, FP32, 8 mixed prompts, batch=4, block=16): 8/8 EXACT MATCH vs single-req · 0 leaked blocks · Continuous: 42 iters, 4.214s, 1.898 req/s (32.51 tok/s), peak KV=4.33 MB (11 blocks), max waste=15 tok/req · Static (128 tok/slot): 62 iters, 6.698s, 1.194 req/s (20.45 tok/s), peak KV=12.58 MB → 1.59× req/s & 65.6% smaller peak KV.",
     },
     {
       num: "PHASE 4",

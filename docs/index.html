@@ -58,10 +58,10 @@
             </div>
           </div>
 
-          <aside class="proof-card reveal" aria-label="Phases 1 and 2 verification summary">
+          <aside class="proof-card reveal" aria-label="Phases 1 to 3 verification summary">
             <div class="proof-bar">
               <span>scripts/benchmark.py</span>
-              <span class="proof-status">PHASES 1–2 VERIFIED</span>
+              <span class="proof-status">PHASES 1–3 VERIFIED</span>
             </div>
             <div class="proof-body">
               <div>
@@ -72,21 +72,21 @@
               <div>
                 <div class="proof-stat-label">KV-Cache Speedup</div>
                 <div class="proof-stat-value emerald">12.75&times;</div>
-                <div class="proof-stat-sub">P=256 decode &middot; EXACT MATCH</div>
+                <div class="proof-stat-sub">P=256 decode &middot; 63.48 ms TPOT</div>
               </div>
               <div>
-                <div class="proof-stat-label">Cached TPOT (CPU)</div>
-                <div class="proof-stat-value">63.48 ms</div>
-                <div class="proof-stat-sub">15.75 tok/s &middot; flat vs naive</div>
+                <div class="proof-stat-label">Paged Throughput</div>
+                <div class="proof-stat-value emerald">1.59&times; req/s</div>
+                <div class="proof-stat-sub">65.6% less KV &middot; 0 leaks</div>
               </div>
               <div>
-                <div class="proof-stat-label">KV Cache (288 tok)</div>
-                <div class="proof-stat-value">7.08 MB</div>
-                <div class="proof-stat-sub">FP32 &middot; 7&times; smaller via GQA</div>
+                <div class="proof-stat-label">Concurrent Parity</div>
+                <div class="proof-stat-value">8 / 8 exact</div>
+                <div class="proof-stat-sub">16-tok virtual blocks</div>
               </div>
             </div>
             <div class="proof-footer">
-              &gt; pytest tests/test_parity.py tests/test_kv_cache.py &nbsp;<span>11 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
+              &gt; pytest tests/ &nbsp;<span>20 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
             </div>
           </aside>
         </div>

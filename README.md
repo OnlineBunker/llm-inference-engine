@@ -53,7 +53,7 @@ Zero bundler, zero framework—pure HTML, CSS, and vanilla JS served directly vi
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | Weight Loader & Raw Decoder | Safetensors, RMSNorm, RoPE, GQA, SwiGLU | Max logit diff | `max \|diff\| < 1e-4` in FP32 | **Verified (`0.000e+00`)** |
 | **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | **Verified (`12.75×` decode)** |
-| **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | Scaffold ready |
+| **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | **Verified (`1.59× req/s`)** |
 | **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | Scaffold ready |
 | **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Scaffold ready (GPU) |
 
@@ -77,7 +77,18 @@ Run on CPU (`Intel Xeon Platinum 8581C`, 4 vCPUs, 15 GiB RAM, `PyTorch 2.16.0+cp
 | Short (Phase 1 baseline) | 5 | 20 | 148.75 | 144.22 | 64.44 | 15.52 | 2.17x | 2.31x | 0.61 MB | EXACT MATCH |
 | Long (`P=256`) | 256 | 32 | 809.16 | 507.91 | 63.48 | 15.75 | 10.46x | 12.75x | 7.08 MB | EXACT MATCH |
 
-- `tests/test_kv_cache.py`: `5 passed in 66.54s` (`exact_match=True` on all 3 prompts, max per-step logit diff `2.193e-05`, `11.29x` decode speedup at `P=256, G=24`).
+- `tests/test_kv_cache.py`: `exact_match=True` on all 3 prompts, max per-step logit diff `2.193e-05`, `11.29x`–`12.23x` decode speedup at `P=256, G=24`.
+
+### Measured Phase 3 Results (`tests/test_paged.py`, `BENCHMARKS.md`)
+
+Workload: `8` concurrent variable-length prompts (`4`–`32` generated tokens), `max_batch_size=4`, `block_size=16`, FP32 CPU (`8/8 EXACT MATCH` vs. single-request `model.generate()`, **`0` leaked blocks**):
+
+| Mode | Iterations | Wall Time | Throughput (`req/s`) | Gen `tok/s` | Peak KV RAM | Max Waste / Req | Avg KV Waste |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static Batching (contiguous, 128 tok/slot) | 62 | 6.698 s | 1.194 | 20.45 | 12.58 MB | 124 tok/req | 84.2% |
+| **Continuous Batching (Paged, 16-tok blocks)** | **42** | **4.214 s** | **1.898** | **32.51** | **4.33 MB (11 blocks)** | **15 tok/req** | **23.6%** |
+
+- **Throughput gain:** **`1.59x req/s`** (`1.59x tok/s`) · **Peak KV drop:** **`65.6%` smaller** (`12.58 MB → 4.33 MB`).
 
 ---
 
@@ -95,14 +106,11 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 1. Audit raw .safetensors metadata without loading weights into RAM
 .venv/bin/python scripts/inspect_weights.py --repo-id Qwen/Qwen2.5-0.5B
 
-# 2. Verify AST import constraints, unit tests, and FP32 parity vs Hugging Face oracle
-.venv/bin/python scripts/verify_parity.py
+# 2. Verify Phases 1–3 gates (supports LLM_ENGINE_REPO_ID / LLM_ENGINE_MODEL_DIR overrides)
+.venv/bin/pytest -v -s tests/test_parity.py tests/test_kv_cache.py tests/test_paged.py
 
-# 3. Verify Phase 2 KV cache parity & >=5x decode speedup gate
-.venv/bin/pytest -v -s tests/test_kv_cache.py
-
-# 4. Run standardized Phase 1 vs. Phase 2 TTFT/TPOT benchmark
-.venv/bin/python scripts/benchmark.py --repo-id Qwen/Qwen2.5-0.5B --include-short
+# 3. Run standardized Phase 1 vs. Phase 2 benchmark (CUDA-synced on GPU; --runs N takes median)
+.venv/bin/python scripts/benchmark.py --repo-id Qwen/Qwen2.5-0.5B --include-short --runs 3
 ```
 
 To preview the interactive website locally:
@@ -120,11 +128,12 @@ If this is your first inference engine, read files in this exact order—each mo
 
 1. [`src/llm_engine/config.py`](src/llm_engine/config.py) — Immutable `ModelConfig` parsed from `config.json` (why we never hardcode `896` or `14`).
 2. [`src/llm_engine/weights.py`](src/llm_engine/weights.py) — Binary `.safetensors` header parsing, Qwen2 QKV bias checks, and zero-copy auditing.
-3. [`src/llm_engine/layers.py`](src/llm_engine/layers.py) — `RMSNorm` (FP32 upcasting), `RotaryEmbedding` (clock-hand positions), `GroupedQueryAttention`, `SwiGLU`, and `DecoderLayer`.
-4. [`src/llm_engine/model.py`](src/llm_engine/model.py) — Full forward pass, strict 1:1 weight accounting, tied-embedding re-bind protection, Prefill/Decode split, and the intentionally slow `generate_naive()` baseline.
+3. [`src/llm_engine/layers.py`](src/llm_engine/layers.py) — `RMSNorm` (FP32 upcasting), `RotaryEmbedding` (clock-hand positions), `GroupedQueryAttention` (KV cache + paged), `SwiGLU`, and `DecoderLayer`.
+4. [`src/llm_engine/model.py`](src/llm_engine/model.py) — Full forward pass, strict 1:1 weight accounting, tied-embedding re-bind protection, Prefill/Decode split, `forward_paged()`, and the intentionally slow `generate_naive()` baseline.
 5. [`tests/test_parity.py`](tests/test_parity.py) — Automated proof that `src/` never imports wrappers and matches the oracle to `0.000e+00`.
-6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py) & [`tests/test_kv_cache.py`](tests/test_kv_cache.py) — Pre-allocated KV cache, greedy/temperature/top-p sampling, and the `11.29x`–`12.75x` decode speedup proof.
-7. [`src/llm_engine/paged_attention.py`](src/llm_engine/paged_attention.py), [`quantize.py`](src/llm_engine/quantize.py), and [`kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffolds documenting Phases 3–5.
+6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py) & [`tests/test_kv_cache.py`](tests/test_kv_cache.py) — Hardened per-layer `KVCache`, NaN/Inf-guarded sampling, edge-case coverage, and the `11.29x`–`12.75x` decode speedup proof.
+7. [`src/llm_engine/paged_attention.py`](src/llm_engine/paged_attention.py) & [`tests/test_paged.py`](tests/test_paged.py) — 16-token virtual KV block pool, preemption, continuous batching scheduler, and `1.59x req/s` / `65.6%` KV savings proof.
+8. [`src/llm_engine/quantize.py`](src/llm_engine/quantize.py) and [`kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffolds documenting Phases 4–5.
 
 ---
 
