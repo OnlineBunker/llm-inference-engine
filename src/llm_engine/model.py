@@ -20,6 +20,7 @@ token-for-token correctness and speedup baseline for Phase 2's KV cache.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
@@ -28,6 +29,9 @@ from llm_engine.config import ModelConfig
 from llm_engine.kv_cache import KVCache, sample_next_token
 from llm_engine.layers import DecoderLayer, RMSNorm, RotaryEmbedding
 from llm_engine.weights import load_weights
+
+if TYPE_CHECKING:
+    from llm_engine.paged_attention import PagedAttentionContext
 
 
 def build_causal_mask(
@@ -240,6 +244,35 @@ class Qwen2Model(nn.Module):
                 break
         return generated
 
+    def _validate_kv_cache(
+        self,
+        kv_cache: KVCache,
+        batch_size: int,
+        required_len: int,
+        input_device: torch.device,
+    ) -> None:
+        model_dtype = self.embed_tokens.weight.dtype
+        model_device = self.embed_tokens.weight.device
+        cache_device = kv_cache.k_cache[0].device
+
+        if input_device != model_device:
+            raise ValueError(
+                f"input device ({input_device}) does not match model device ({model_device})."
+            )
+        if kv_cache.dtype != model_dtype:
+            raise ValueError(
+                f"KVCache dtype mismatch: cache has {kv_cache.dtype}, model uses {model_dtype}."
+            )
+        if cache_device != model_device:
+            raise ValueError(
+                f"KVCache device mismatch: cache is on {cache_device}, model is on {model_device}."
+            )
+        if kv_cache.batch_size != batch_size or kv_cache.max_seq_len < required_len:
+            raise ValueError(
+                f"Provided kv_cache (batch={kv_cache.batch_size}, max_seq_len={kv_cache.max_seq_len}) "
+                f"cannot hold (batch={batch_size}, total_len={required_len})."
+            )
+
     @torch.inference_mode()
     def prefill(
         self,
@@ -247,6 +280,13 @@ class Qwen2Model(nn.Module):
         kv_cache: KVCache,
     ) -> torch.Tensor:
         """Phase 2 Prefill: process the full prompt once and populate ``kv_cache``."""
+        if input_ids.ndim != 2 or input_ids.shape[1] == 0:
+            raise ValueError(
+                f"Expected non-empty input_ids of shape [batch, seq_len], got {tuple(input_ids.shape)}."
+            )
+        self._validate_kv_cache(
+            kv_cache, input_ids.shape[0], input_ids.shape[1], input_ids.device
+        )
         kv_cache.reset()
         return self.forward(
             input_ids,
@@ -266,6 +306,18 @@ class Qwen2Model(nn.Module):
             raise ValueError(
                 f"Expected next_token_id of shape [batch, 1], got {tuple(next_token_id.shape)}."
             )
+        if not kv_cache.is_synced:
+            raise ValueError(
+                f"KVCache layers are out of sync: {kv_cache._layer_seq_lens}."
+            )
+        if kv_cache.seq_len == 0:
+            raise ValueError(
+                "Cannot call decode_step() on an empty KVCache (seq_len == 0). "
+                "Call prefill() first."
+            )
+        self._validate_kv_cache(
+            kv_cache, next_token_id.shape[0], kv_cache.seq_len + 1, next_token_id.device
+        )
         return self.forward(
             next_token_id,
             kv_cache=kv_cache,
@@ -304,11 +356,8 @@ class Qwen2Model(nn.Module):
                 dtype=self.embed_tokens.weight.dtype,
                 device=input_ids.device,
             )
-        elif kv_cache.batch_size != bsz or kv_cache.max_seq_len < total_len:
-            raise ValueError(
-                f"Provided kv_cache (batch={kv_cache.batch_size}, max_seq_len={kv_cache.max_seq_len}) "
-                f"cannot hold (batch={bsz}, total_len={total_len})."
-            )
+        else:
+            self._validate_kv_cache(kv_cache, bsz, total_len, input_ids.device)
 
         logits = self.prefill(input_ids, kv_cache)
         next_token = sample_next_token(
@@ -327,3 +376,36 @@ class Qwen2Model(nn.Module):
                     break
 
         return torch.cat([input_ids, *generated_tokens], dim=1)
+
+    @torch.inference_mode()
+    def forward_paged(
+        self,
+        input_ids: torch.Tensor,
+        position_ids: torch.Tensor,
+        paged_ctx: PagedAttentionContext,
+    ) -> torch.Tensor:
+        """Phase 3 batched forward pass over packed ragged requests ``[1, T]``.
+
+        Returns one logit row per active request: ``[num_requests, vocab_size]``.
+        """
+        if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+            raise ValueError(
+                f"Expected packed input_ids of shape [1, total_tokens], got {tuple(input_ids.shape)}."
+            )
+        if position_ids.shape != input_ids.shape:
+            raise ValueError(
+                f"position_ids shape {tuple(position_ids.shape)} != input_ids shape {tuple(input_ids.shape)}."
+            )
+
+        hidden_states = self.embed_tokens(input_ids)
+        position_embeddings = self.rotary_emb(position_ids, dtype=hidden_states.dtype)
+
+        for layer_idx, layer in enumerate(self.layers):
+            hidden_states = layer.forward_paged(
+                hidden_states, position_embeddings, paged_ctx, layer_idx
+            )
+
+        last_indices = [req.token_offset + req.query_len - 1 for req in paged_ctx.requests]
+        last_hidden = hidden_states[0, last_indices, :]
+        last_hidden = self.norm(last_hidden)
+        return self.lm_head(last_hidden)

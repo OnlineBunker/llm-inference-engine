@@ -84,7 +84,21 @@ Pass threshold: `max(abs(engine_logits - hf_logits)) < 1e-4`
 ---
 
 ## Milestone 3: PagedAttention & Continuous Batching
-_Not started._
+**Status:** PASS (`tests/test_paged.py`: `5 passed`; full suite `test_parity.py` + `test_kv_cache.py` + `test_paged.py`: `16 passed in 111.17s`)
+
+### Concurrent Variable-Length Stress Test (`Qwen/Qwen2.5-0.5B`, FP32, CPU)
+- **Workload:** `8` interleaved short/long prompts (`4`–`32` generated tokens), `max_batch_size=4`, `block_size=16`, `num_blocks=64`
+- **Single-request parity (`model.generate()` reference):** **`8/8 EXACT MATCH`** (static: `8/8`)
+- **Leaked blocks after completion:** **`0`**
+- **Unit tests:** O(1) alloc/free/OOM/double-free guards, non-contiguous scrambled scatter-gather (`40` tokens across 3 blocks), mid-batch admission/eviction, and preemption under a tight `3`-block pool all passed.
+
+| Mode | Iterations | Wall Time | Throughput (`req/s`) | Gen `tok/s` | Peak KV RAM | Max Waste / Req | Avg KV Waste |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Static Batching (contiguous, 128 tok/slot) | 62 | 6.698 s | 1.194 | 20.45 | 12.58 MB | 124 tok/req | 84.2% |
+| **Continuous Batching (Paged, 16-tok blocks)** | **42** | **4.214 s** | **1.898** | **32.51** | **4.33 MB (11 blocks)** | **15 tok/req** | **23.6%** |
+
+- **Throughput gain:** **`1.59x req/s`** (`1.59x tok/s`) over static batching
+- **Peak KV reduction:** **`65.6%` smaller** (`12.58 MB → 4.33 MB`), with internal fragmentation strictly bounded below 1 block (`15 < 16` tokens/request).
 
 ---
 

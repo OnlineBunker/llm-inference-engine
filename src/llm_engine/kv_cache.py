@@ -24,10 +24,14 @@ Gate (Phase 2):
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 
 from llm_engine.config import ModelConfig
+
+_MIN_TEMPERATURE = 1e-6
 
 
 class KVCache:
@@ -79,12 +83,27 @@ class KVCache:
             torch.empty(cache_shape, dtype=dtype, device=self.device)
             for _ in range(self.num_layers)
         ]
-        self._seq_len: int = 0
+        # Track sequence cursor independently per layer so out-of-order updates,
+        # gaps, and accidental overwrites without reset() fail loudly.
+        self._layer_seq_lens: list[int] = [0] * self.num_layers
 
     @property
     def seq_len(self) -> int:
-        """Number of tokens currently populated across all layers."""
-        return self._seq_len
+        """Number of contiguous tokens populated across all layers."""
+        return min(self._layer_seq_lens)
+
+    @property
+    def is_synced(self) -> bool:
+        """True when every layer holds the same number of populated tokens."""
+        return min(self._layer_seq_lens) == max(self._layer_seq_lens)
+
+    def layer_seq_len(self, layer_idx: int) -> int:
+        """Return the number of tokens populated in ``layer_idx``."""
+        if not (0 <= layer_idx < self.num_layers):
+            raise ValueError(
+                f"layer_idx out of range: expected [0, {self.num_layers - 1}], got {layer_idx}."
+            )
+        return self._layer_seq_lens[layer_idx]
 
     @property
     def memory_bytes(self) -> int:
@@ -100,7 +119,7 @@ class KVCache:
         v_new: torch.Tensor,
         start_pos: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Write new K/V tokens at ``start_pos`` and return active prefix views."""
+        """Write new K/V tokens contiguously at ``start_pos`` and return prefix views."""
         if not (0 <= layer_idx < self.num_layers):
             raise ValueError(
                 f"layer_idx out of range: expected [0, {self.num_layers - 1}], got {layer_idx}."
@@ -120,29 +139,45 @@ class KVCache:
                 f"Cache shape mismatch (B, H_kv, D): expected {expected_bhd}, got {actual_bhd}."
             )
 
+        layer_k = self.k_cache[layer_idx]
+        layer_v = self.v_cache[layer_idx]
+        if k_new.dtype != self.dtype or v_new.dtype != self.dtype:
+            raise ValueError(
+                f"KV cache dtype mismatch at layer {layer_idx}: cache={self.dtype}, "
+                f"k_new={k_new.dtype}, v_new={v_new.dtype}."
+            )
+        if k_new.device != layer_k.device or v_new.device != layer_v.device:
+            raise ValueError(
+                f"KV cache device mismatch at layer {layer_idx}: cache={layer_k.device}, "
+                f"k_new={k_new.device}, v_new={v_new.device}."
+            )
+
         new_len = k_new.shape[2]
         end_pos = start_pos + new_len
         if start_pos < 0:
             raise ValueError(f"start_pos must be non-negative, got {start_pos}.")
+        expected_start = self._layer_seq_lens[layer_idx]
+        if start_pos != expected_start:
+            raise ValueError(
+                f"Non-contiguous KV cache write at layer {layer_idx}: "
+                f"expected start_pos={expected_start}, got {start_pos}. "
+                "Call reset() before starting a new sequence."
+            )
         if end_pos > self.max_seq_len:
             raise ValueError(
                 f"KV cache overflow at layer {layer_idx}: start_pos={start_pos} + "
                 f"new_len={new_len} = {end_pos} > max_seq_len={self.max_seq_len}."
             )
 
-        layer_k = self.k_cache[layer_idx]
-        layer_v = self.v_cache[layer_idx]
         layer_k[:, :, start_pos:end_pos, :] = k_new
         layer_v[:, :, start_pos:end_pos, :] = v_new
-
-        if layer_idx == self.num_layers - 1:
-            self._seq_len = end_pos
+        self._layer_seq_lens[layer_idx] = end_pos
 
         return layer_k[:, :, :end_pos, :], layer_v[:, :, :end_pos, :]
 
     def reset(self, zero_buffers: bool = False) -> None:
-        """Reset cursor state so the pre-allocated buffers can be reused."""
-        self._seq_len = 0
+        """Reset all layer cursors so the pre-allocated buffers can be reused."""
+        self._layer_seq_lens = [0] * self.num_layers
         if zero_buffers:
             for k_buf, v_buf in zip(self.k_cache, self.v_cache):
                 k_buf.zero_()
@@ -157,11 +192,12 @@ def sample_next_token(
 ) -> torch.Tensor:
     """Select the next token ID via greedy argmax or temperature + top-p sampling.
 
-    - ``temperature == 0.0``: deterministic greedy selection (``argmax``).
-    - ``temperature > 0.0``: compute softmax in FP32 on ``logits / temperature``,
-      retain only the smallest nucleus of tokens whose cumulative probability
-      reaches ``top_p`` (always keeping at least the top-1 token), renormalize,
-      and draw with ``torch.multinomial``.
+    - ``temperature == 0.0`` (or ``< 1e-6``): deterministic greedy ``argmax``
+      (collapsing ultra-small temperatures avoids FP32 division overflow).
+    - ``temperature >= 1e-6``: subtract per-row max in FP32, compute softmax on
+      ``shifted / temperature``, retain only the smallest nucleus of tokens whose
+      cumulative probability reaches ``top_p`` (always keeping top-1),
+      renormalize, and draw with ``torch.multinomial``.
     """
     if logits.ndim == 3:
         logits = logits[:, -1, :]
@@ -170,15 +206,19 @@ def sample_next_token(
             f"Expected logits of shape [B, V] or [B, S, V], got {tuple(logits.shape)}."
         )
 
-    if temperature < 0.0:
-        raise ValueError(f"temperature must be >= 0.0, got {temperature}.")
-    if not (0.0 < top_p <= 1.0):
-        raise ValueError(f"top_p must be in (0.0, 1.0], got {top_p}.")
+    if not math.isfinite(temperature) or temperature < 0.0:
+        raise ValueError(f"temperature must be finite and >= 0.0, got {temperature}.")
+    if not math.isfinite(top_p) or not (0.0 < top_p <= 1.0):
+        raise ValueError(f"top_p must be finite and in (0.0, 1.0], got {top_p}.")
+    if not torch.isfinite(logits).all():
+        raise ValueError("logits contain NaN or Inf values.")
 
-    if temperature == 0.0:
+    if temperature < _MIN_TEMPERATURE:
         return torch.argmax(logits, dim=-1, keepdim=True)
 
-    probs = F.softmax(logits.to(torch.float32) / temperature, dim=-1)
+    logits_fp32 = logits.to(torch.float32)
+    shifted = logits_fp32 - logits_fp32.max(dim=-1, keepdim=True).values
+    probs = F.softmax(shifted / temperature, dim=-1)
 
     if top_p < 1.0:
         sorted_probs, sorted_indices = torch.sort(probs, dim=-1, descending=True)

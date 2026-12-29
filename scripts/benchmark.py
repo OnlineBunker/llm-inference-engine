@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+import statistics
 import sys
 import time
 
@@ -49,6 +50,7 @@ class BenchmarkResult:
     label: str
     prompt_len: int
     new_tokens: int
+    runs: int
     naive_total_s: float
     naive_ms_per_tok: float
     naive_tok_per_s: float
@@ -61,6 +63,12 @@ class BenchmarkResult:
     total_speedup: float
     decode_speedup: float
     exact_match: bool
+
+
+def _sync_device(device: str) -> None:
+    """Synchronize CUDA streams so GPU kernel time is measured accurately."""
+    if device.startswith("cuda") and torch.cuda.is_available():
+        torch.cuda.synchronize(torch.device(device))
 
 
 def resolve_model_dir(model_dir: str | None, repo_id: str) -> Path:
@@ -86,23 +94,27 @@ def run_case(
     label: str,
     dtype: torch.dtype,
     device: str,
+    runs: int = 1,
 ) -> BenchmarkResult:
+    if runs < 1:
+        raise ValueError(f"runs must be >= 1, got {runs}.")
+
     bsz, prompt_len = input_ids.shape
     total_len = prompt_len + max_new_tokens
 
-    # Warmup both code paths so one-time CPU kernel setup does not skew timings.
-    warm_cache = KVCache(model.config, batch_size=bsz, max_seq_len=prompt_len + 2, dtype=dtype, device=device)
+    # Warmup both code paths so one-time kernel setup does not skew timings.
+    warm_cache = KVCache(
+        model.config, batch_size=bsz, max_seq_len=prompt_len + 2, dtype=dtype, device=device
+    )
     _ = model.generate(input_ids, max_new_tokens=2, kv_cache=warm_cache)
     _ = model.generate_naive(input_ids, max_new_tokens=2)
+    _sync_device(device)
 
-    # Phase 1 baseline: full prefix recompute per token
-    t0 = time.perf_counter()
-    naive_out = model.generate_naive(input_ids, max_new_tokens=max_new_tokens)
-    naive_total_s = time.perf_counter() - t0
-    naive_ms_per_tok = (naive_total_s / max_new_tokens) * 1000.0
-    naive_tok_per_s = max_new_tokens / naive_total_s
+    naive_times: list[float] = []
+    ttft_times: list[float] = []
+    decode_times: list[float] = []
+    all_exact = True
 
-    # Phase 2 KV cache: prefill + decode split
     kv_cache = KVCache(
         model.config,
         batch_size=bsz,
@@ -111,30 +123,52 @@ def run_case(
         device=device,
     )
 
-    t_prefill_start = time.perf_counter()
-    logits = model.prefill(input_ids, kv_cache)
-    next_token = sample_next_token(logits, temperature=0.0)
-    ttft_s = time.perf_counter() - t_prefill_start
+    for _ in range(runs):
+        # Phase 1 baseline: full prefix recompute per token
+        _sync_device(device)
+        t0 = time.perf_counter()
+        naive_out = model.generate_naive(input_ids, max_new_tokens=max_new_tokens)
+        _sync_device(device)
+        naive_times.append(time.perf_counter() - t0)
 
-    generated = [next_token]
-    t_decode_start = time.perf_counter()
-    for _ in range(max_new_tokens - 1):
-        logits = model.decode_step(next_token, kv_cache)
+        # Phase 2 KV cache: prefill + decode split
+        _sync_device(device)
+        t_prefill_start = time.perf_counter()
+        logits = model.prefill(input_ids, kv_cache)
         next_token = sample_next_token(logits, temperature=0.0)
-        generated.append(next_token)
-    decode_total_s = time.perf_counter() - t_decode_start
+        _sync_device(device)
+        ttft_times.append(time.perf_counter() - t_prefill_start)
 
-    cached_out = torch.cat([input_ids, *generated], dim=1)
+        generated = [next_token]
+        _sync_device(device)
+        t_decode_start = time.perf_counter()
+        for _ in range(max_new_tokens - 1):
+            logits = model.decode_step(next_token, kv_cache)
+            next_token = sample_next_token(logits, temperature=0.0)
+            generated.append(next_token)
+        _sync_device(device)
+        decode_times.append(time.perf_counter() - t_decode_start)
+
+        cached_out = torch.cat([input_ids, *generated], dim=1)
+        if not torch.equal(naive_out, cached_out):
+            all_exact = False
+
+    naive_total_s = statistics.median(naive_times)
+    ttft_s = statistics.median(ttft_times)
+    decode_total_s = statistics.median(decode_times)
+
+    naive_ms_per_tok = (naive_total_s / max_new_tokens) * 1000.0
+    naive_tok_per_s = max_new_tokens / naive_total_s
     cached_total_s = ttft_s + decode_total_s
     decode_steps = max(1, max_new_tokens - 1)
     tpot_ms = (decode_total_s / decode_steps) * 1000.0
     decode_tok_per_s = decode_steps / decode_total_s if decode_total_s > 0 else float("inf")
-    exact_match = bool(torch.equal(naive_out, cached_out))
 
     return BenchmarkResult(
         label=label,
         prompt_len=prompt_len,
         new_tokens=max_new_tokens,
+        runs=runs,
         naive_total_s=naive_total_s,
         naive_ms_per_tok=naive_ms_per_tok,
         naive_tok_per_s=naive_tok_per_s,
@@ -146,12 +180,13 @@ def run_case(
         kv_cache_mb=kv_cache.memory_bytes / 1e6,
         total_speedup=naive_total_s / cached_total_s,
         decode_speedup=naive_ms_per_tok / tpot_ms,
-        exact_match=exact_match,
+        exact_match=all_exact,
     )
 
 
 def print_results(results: list[BenchmarkResult]) -> None:
-    print("\n=== Phase 1 Naive vs. Phase 2 KV Cache Benchmark ===")
+    runs_suffix = f" (median of {results[0].runs} runs)" if results and results[0].runs > 1 else ""
+    print(f"\n=== Phase 1 Naive vs. Phase 2 KV Cache Benchmark{runs_suffix} ===")
     print(
         "| Case | Prompt (P) | New (G) | Naive ms/tok | TTFT (ms) | TPOT (ms) "
         "| Decode tok/s | Total Speedup | Decode Speedup | KV Cache | Parity |"
@@ -187,17 +222,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dtype", choices=sorted(DTYPE_MAP), default="float32")
     parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument(
+        "--runs",
+        type=int,
+        default=1,
+        help="Number of timed iterations per case; reports median timings.",
+    )
+    parser.add_argument(
         "--include-short",
         action="store_true",
         help="Also benchmark the Phase 1 short prompt (P=5, G=20).",
     )
     args = parser.parse_args(argv)
+    if args.runs < 1:
+        parser.error("--runs must be >= 1")
 
     from transformers import AutoTokenizer
 
     model_dir = resolve_model_dir(args.model_dir, args.repo_id)
     dtype = DTYPE_MAP[args.dtype]
-    print(f"Loading {args.repo_id} from {model_dir} (dtype={args.dtype}, device={args.device})...")
+    print(
+        f"Loading {args.repo_id} from {model_dir} "
+        f"(dtype={args.dtype}, device={args.device}, runs={args.runs})..."
+    )
     tokenizer = AutoTokenizer.from_pretrained(str(model_dir))
     model = Qwen2Model.from_pretrained_dir(model_dir, dtype=dtype, device=args.device)
 
@@ -212,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
                 label="Short (Phase 1 baseline)",
                 dtype=dtype,
                 device=args.device,
+                runs=args.runs,
             )
         )
 
@@ -224,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             label=f"Long (P={args.prompt_tokens})",
             dtype=dtype,
             device=args.device,
+            runs=args.runs,
         )
     )
 

@@ -31,6 +31,7 @@ from llm_engine.config import ModelConfig
 
 if TYPE_CHECKING:
     from llm_engine.kv_cache import KVCache
+    from llm_engine.paged_attention import PagedAttentionContext
 
 
 class RMSNorm(nn.Module):
@@ -219,6 +220,82 @@ class GroupedQueryAttention(nn.Module):
         attn_output = attn_output.transpose(1, 2).contiguous().reshape(bsz, seq_len, self.hidden_size)
         return self.o_proj(attn_output)
 
+    def forward_paged(
+        self,
+        hidden_states: torch.Tensor,
+        position_embeddings: tuple[torch.Tensor, torch.Tensor],
+        paged_ctx: PagedAttentionContext,
+        layer_idx: int,
+    ) -> torch.Tensor:
+        """Batched paged attention over packed ragged request slices ``[1, T, H]``.
+
+        Linear projections (``Q/K/V/O``) and RoPE run *once* across all packed
+        tokens in the iteration, while each request writes and gathers strictly
+        its own non-contiguous 16-token KV blocks.
+        """
+        _, total_tokens, _ = hidden_states.shape
+        q = (
+            self.q_proj(hidden_states)
+            .view(1, total_tokens, self.num_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        k = (
+            self.k_proj(hidden_states)
+            .view(1, total_tokens, self.num_kv_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+        v = (
+            self.v_proj(hidden_states)
+            .view(1, total_tokens, self.num_kv_heads, self.head_dim)
+            .transpose(1, 2)
+        )
+
+        cos, sin = position_embeddings
+        q, k = apply_rotary_pos_emb(q, k, cos, sin)
+
+        attn_out = torch.empty(
+            (1, self.num_heads, total_tokens, self.head_dim),
+            dtype=q.dtype,
+            device=q.device,
+        )
+
+        pool = paged_ctx.block_pool
+        for req in paged_ctx.requests:
+            sl = slice(req.token_offset, req.token_offset + req.query_len)
+            pool.write_tokens(
+                layer_idx,
+                req.block_table,
+                req.start_pos,
+                k[0, :, sl, :],
+                v[0, :, sl, :],
+            )
+            total_len = req.start_pos + req.query_len
+            k_full, v_full = pool.read_prefix(layer_idx, req.block_table, total_len)
+            k_full = repeat_kv(k_full, self.num_kv_groups)
+            v_full = repeat_kv(v_full, self.num_kv_groups)
+
+            q_r = q[:, :, sl, :]
+            scores = torch.matmul(q_r, k_full.transpose(-2, -1)) * self.scaling
+            if req.query_len > 1:
+                mask = (
+                    torch.full(
+                        (req.query_len, total_len),
+                        float("-inf"),
+                        dtype=q_r.dtype,
+                        device=q_r.device,
+                    )
+                    .triu(diagonal=req.start_pos + 1)
+                    .unsqueeze(0)
+                    .unsqueeze(0)
+                )
+                scores = scores + mask
+
+            probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(q_r.dtype)
+            attn_out[:, :, sl, :] = torch.matmul(probs, v_full)
+
+        attn_out = attn_out.transpose(1, 2).contiguous().reshape(1, total_tokens, self.hidden_size)
+        return self.o_proj(attn_out)
+
 
 class SwiGLU(nn.Module):
     """Bias-free SwiGLU feed-forward network (``down(SiLU(gate(x)) * up(x))``).
@@ -271,6 +348,30 @@ class DecoderLayer(nn.Module):
             kv_cache=kv_cache,
             layer_idx=layer_idx,
             start_pos=start_pos,
+        )
+        hidden_states = residual + hidden_states
+
+        residual = hidden_states
+        hidden_states = self.post_attention_layernorm(hidden_states)
+        hidden_states = self.mlp(hidden_states)
+        hidden_states = residual + hidden_states
+        return hidden_states
+
+    def forward_paged(
+        self,
+        hidden_states: torch.Tensor,
+        position_embeddings: tuple[torch.Tensor, torch.Tensor],
+        paged_ctx: PagedAttentionContext,
+        layer_idx: int,
+    ) -> torch.Tensor:
+        """Execute one decoder layer across packed ragged paged-attention tokens."""
+        residual = hidden_states
+        hidden_states = self.input_layernorm(hidden_states)
+        hidden_states = self.self_attn.forward_paged(
+            hidden_states,
+            position_embeddings,
+            paged_ctx,
+            layer_idx,
         )
         hidden_states = residual + hidden_states
 
