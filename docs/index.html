@@ -58,10 +58,10 @@
             </div>
           </div>
 
-          <aside class="proof-card reveal" aria-label="Phases 1 to 3 verification summary">
+          <aside class="proof-card reveal" aria-label="Phases 1 to 4 verification summary">
             <div class="proof-bar">
               <span>scripts/benchmark.py</span>
-              <span class="proof-status">PHASES 1–3 VERIFIED</span>
+              <span class="proof-status">PHASES 1–4 VERIFIED</span>
             </div>
             <div class="proof-body">
               <div>
@@ -72,21 +72,21 @@
               <div>
                 <div class="proof-stat-label">KV-Cache Speedup</div>
                 <div class="proof-stat-value emerald">12.75&times;</div>
-                <div class="proof-stat-sub">P=256 decode &middot; 63.48 ms TPOT</div>
+                <div class="proof-stat-sub">Phase 2 &middot; 63.48 ms TPOT</div>
               </div>
               <div>
                 <div class="proof-stat-label">Paged Throughput</div>
                 <div class="proof-stat-value emerald">1.59&times; req/s</div>
-                <div class="proof-stat-sub">65.6% less KV &middot; 0 leaks</div>
+                <div class="proof-stat-sub">Phase 3 &middot; 65.6% less KV</div>
               </div>
               <div>
-                <div class="proof-stat-label">Concurrent Parity</div>
-                <div class="proof-stat-value">8 / 8 exact</div>
-                <div class="proof-stat-sub">16-tok virtual blocks</div>
+                <div class="proof-stat-label">INT4 Linear Drop</div>
+                <div class="proof-stat-value emerald">-74.21%</div>
+                <div class="proof-stat-sub">Phase 4 &middot; 3.50&times; eager trap</div>
               </div>
             </div>
             <div class="proof-footer">
-              &gt; pytest tests/ &nbsp;<span>20 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
+              &gt; pytest tests/ &nbsp;<span>25 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
             </div>
           </aside>
         </div>
@@ -434,9 +434,9 @@
                 </div>
                 <p>
                   Compression cuts VRAM by ~74% on linear weights, yet plain PyTorch materializes an
-                  entire unpacked FP16 matrix in memory before multiplying. That extra round-trip can
-                  make INT4 slower than native FP16—which Phase 4 measures honestly in
-                  <code>BENCHMARKS.md</code>.
+                  entire unpacked FP16 matrix in memory before multiplying. Measured on
+                  <code>Qwen2.5-0.5B</code>: <strong>2.34&times; slower</strong> for INT8 and
+                  <strong>3.50&times; slower</strong> for INT4 in <code>BENCHMARKS.md</code>.
                 </p>
               </div>
               <div class="trap-col">
@@ -600,7 +600,7 @@
             <span class="reading-idx">06</span>
             <div>
               <h3>kv_cache / paged_attention / quantize / kernels</h3>
-              <p>Browse typed Phase 2–5 interface scaffolds documenting what comes next behind each gate.</p>
+              <p>Phases 2–4 implemented &amp; verified (<code>25 passed</code>), with Phase 5 <code>kernels/</code> ready for CUDA Triton fusion.</p>
             </div>
           </div>
         </div>

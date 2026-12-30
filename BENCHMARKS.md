@@ -103,7 +103,46 @@ Pass threshold: `max(abs(engine_logits - hf_logits)) < 1e-4`
 ---
 
 ## Milestone 4: From-Scratch Quantization (INT8 & INT4)
-_Not started._
+**Status:** PASS (`tests/test_quant.py`: `5 passed in 106.36s`)
+
+### Weight Memory Footprint (`Qwen/Qwen2.5-0.5B`, deduplicated persistent tensors, decimal MB)
+- `embed_tokens` and `lm_head` remain tied and unquantized (`272.27 MB` FP16, counted once); all `168` decoder `nn.Linear` layers (`24 × 7`) are quantized.
+- Scale dtype: `torch.float16` (per-channel for INT8; per-group along `in_features` for packed 2-weights/byte `uint8` INT4).
+
+| Precision | Linear MB | Linear Drop | Embed MB | Other MB | Total MB | Total Drop | Q/FP Linear |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 715.71 | 0.00% | 272.27 | 0.09 | 988.07 | 0.00% | 0/168 |
+| **INT8 (per-channel)** | **358.49** | **49.91%** | 272.27 | 0.09 | **630.85** | **36.15%** | 168/0 |
+| **INT4 (group-128)** | **184.56** | **74.21%** | 272.27 | 0.09 | **456.92** | **53.76%** | 168/0 |
+| **INT4 (group-64)** | **190.15** | **73.43%** | 272.27 | 0.09 | **462.51** | **53.19%** | 168/0 |
+
+### WikiText-2 Perplexity (`Salesforce/wikitext:wikitext-2-raw-v1/test`, `4,096` tokens, `max_length=256`, `stride=256`, FP32 CE)
+
+| Precision | Perplexity | Ratio vs. FP16 | Eval Time (CPU) | Notes |
+| --- | ---: | ---: | ---: | --- |
+| FP32 (diagnostic check) | 22.2614 | 0.9998x | — | Measured separately to verify FP16 baseline accuracy |
+| FP16 (baseline) | 22.2668 | 1.0000x | 11.28 s | Finite logits, matches FP32 within `0.0054` PPL |
+| **INT8 (per-channel)** | **22.3861** | **1.0054x** | 13.87 s | Near-lossless (`+0.54%` PPL) |
+| **INT4 (group-128)** | **30.6385** | **1.3760x** | 14.99 s | Expected RTN 4-bit gap on compact 0.5B model |
+| **INT4 (group-64)** | **27.5308** | **1.2364x** | 14.99 s | `+5.59 MB` scales cuts INT4 PPL increase by `>37%` |
+| INT4 (group-32, diagnostic) | 26.5520 | 1.1924x | — | Linear `201.33 MB` (`-71.87%`) |
+
+### Eager PyTorch Prefill/Decode Latency & Dequantization Slowdown (`P=64, G=16`, CPU, FP16 activations)
+
+| Precision | TTFT (ms) | TPOT (ms) | Decode tok/s | vs. FP16 TPOT |
+| --- | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 203.88 | 76.03 | 13.15 | 1.00x |
+| INT8 (per-channel) | 344.48 | 177.80 | 5.62 | **2.34x slower** |
+| INT4 (group-128) | 439.67 | 266.29 | 3.76 | **3.50x slower** |
+| INT4 (group-64) | 453.53 | 268.30 | 3.73 | **3.53x slower** |
+
+- **Why eager quantized decode is slower here (the Phase 4 trap):** Although static weight storage drops by **`49.91%`–`74.21%`**, eager PyTorch runs `unpack_int4() -> cast -> multiply scales -> materialize full-size temp FP16 tensor -> F.linear()` on every single forward pass across all `168` decoder linears. On CPU (and on GPU without fusion), the extra unpacking/allocation/memory-traffic passes outweigh the smaller weight storage—resulting in a **`2.34x` (INT8)** to **`3.53x` (INT4)** decode slowdown. Eliminating this intermediate materialization by fusing dequantization and matrix multiplication inside on-chip SRAM is the exact goal of **Milestone 5 (Triton kernels)**.
+
+### Greedy Generation Preview (`"The capital of France is"`, 16 new tokens)
+- **FP16 (baseline):** `'The capital of France is Paris. It is the largest city in Europe and the second largest in the world'`
+- **INT8 (per-channel):** `'The capital of France is Paris. It is the largest city in Europe and the third largest in the world'`
+- **INT4 (group-128):** `'The capital of France is Paris. The capital of Germany is Berlin. The capital of Italy is Rome.'`
+- **INT4 (group-64):** `"The capital of France is Paris. It is the seat of the country's government and the country's political"`
 
 ---
 

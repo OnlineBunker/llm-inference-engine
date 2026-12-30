@@ -677,14 +677,16 @@
     {
       num: "PHASE 4",
       title: "From-Scratch Quantization (INT8 & INT4)",
-      status: "scaffold",
-      statusLabel: "Scaffold Ready",
-      metric: "VRAM & WikiText-2 PPL",
+      status: "verified",
+      statusLabel: "Verified",
+      metric: "-74.2% Linear · 3.50× Eager Trap",
       why: "Cut model weight footprint by 50%–70% using per-channel symmetric INT8 and group-wise INT4 bit-packing—and measure the eager dequant trap honestly.",
       io: "Input: FP16/BF16 linear weights → Output: packed INT8/INT4 tensors + FP16 scales + WikiText-2 perplexity delta.",
       files: "src/llm_engine/quantize.py, tests/test_quant.py",
       gate: "Measure exact VRAM reduction (~50–70% smaller linear weights), WikiText-2 perplexity vs FP16, and document eager dequantization slowdown in BENCHMARKS.md.",
       servingMetric: "VRAM footprint (MB/GB), WikiText-2 Perplexity, and eager latency regression.",
+      proof:
+        "MEASURED ON Qwen/Qwen2.5-0.5B (CPU, FP16 baseline): Linear weights 715.71 MB → INT8 358.49 MB (-49.91%), INT4 g=128 184.56 MB (-74.21%), INT4 g=64 190.15 MB (-73.43%) · WikiText-2 PPL (4,096 tok): FP16 22.27 → INT8 22.39 (1.005×), INT4 g=128 30.64 (1.376×), INT4 g=64 27.53 (1.236×) · Eager decode (P=64, G=16): FP16 76.03 ms/tok → INT8 177.80 ms/tok (2.34× slower), INT4 g=128 266.29 ms/tok (3.50× slower) — proving the Phase 4 trap!",
     },
     {
       num: "PHASE 5",

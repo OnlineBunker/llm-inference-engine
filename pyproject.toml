@@ -17,6 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pyarrow",
 ]
 
 [tool.setuptools.packages.find]

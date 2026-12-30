@@ -54,7 +54,7 @@ Zero bundler, zero framework—pure HTML, CSS, and vanilla JS served directly vi
 | **1** | Weight Loader & Raw Decoder | Safetensors, RMSNorm, RoPE, GQA, SwiGLU | Max logit diff | `max \|diff\| < 1e-4` in FP32 | **Verified (`0.000e+00`)** |
 | **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | **Verified (`12.75×` decode)** |
 | **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | **Verified (`1.59× req/s`)** |
-| **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | Scaffold ready |
+| **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | **Verified (`-49.9% / -74.2% lin`)** |
 | **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Scaffold ready (GPU) |
 
 ### Measured Phase 1 Results (`BENCHMARKS.md`)
@@ -90,6 +90,19 @@ Workload: `8` concurrent variable-length prompts (`4`–`32` generated tokens), 
 
 - **Throughput gain:** **`1.59x req/s`** (`1.59x tok/s`) · **Peak KV drop:** **`65.6%` smaller** (`12.58 MB → 4.33 MB`).
 
+### Measured Phase 4 Results (`tests/test_quant.py`, `BENCHMARKS.md`)
+
+Evaluated on `Qwen/Qwen2.5-0.5B` (CPU, FP16 baseline, `168` quantized decoder linears, tied `embed_tokens`/`lm_head` kept FP16), WikiText-2 test split (`4,096` tokens, `max_length=256`, `stride=256`, FP32 CE), and eager latency (`P=64, G=16`):
+
+| Precision | Linear MB | Linear Drop | Total MB | Total Drop | WikiText-2 PPL | TTFT (ms) | TPOT (ms) | vs. FP16 TPOT |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 715.71 | 0.00% | 988.07 | 0.00% | 22.2668 (`1.000x`) | 203.88 | 76.03 | `1.00x` |
+| **INT8 (per-channel)** | **358.49** | **49.91%** | **630.85** | **36.15%** | **22.3861** (`1.005x`) | 344.48 | 177.80 | **`2.34x` slower** |
+| **INT4 (group-128)** | **184.56** | **74.21%** | **456.92** | **53.76%** | **30.6385** (`1.376x`) | 439.67 | 266.29 | **`3.50x` slower** |
+| **INT4 (group-64)** | **190.15** | **73.43%** | **462.51** | **53.19%** | **27.5308** (`1.236x`) | 453.53 | 268.30 | **`3.53x` slower** |
+
+- **The Phase 4 eager trap measured live:** Compressing weights cuts decoder linear RAM by **`49.91%`–`74.21%`**, yet unpacking nibbles and materializing temporary full-size FP16 matrices before every `F.linear` makes eager PyTorch decode **`2.34x–3.53x` slower**—motivating Phase 5's fused Triton kernels.
+
 ---
 
 ## Quickstart
@@ -106,8 +119,9 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 1. Audit raw .safetensors metadata without loading weights into RAM
 .venv/bin/python scripts/inspect_weights.py --repo-id Qwen/Qwen2.5-0.5B
 
-# 2. Verify Phases 1–3 gates (supports LLM_ENGINE_REPO_ID / LLM_ENGINE_MODEL_DIR overrides)
-.venv/bin/pytest -v -s tests/test_parity.py tests/test_kv_cache.py tests/test_paged.py
+# 2. Verify Phases 1–4 gates (honors LLM_ENGINE_REPO_ID, LLM_ENGINE_MODEL_DIR,
+#    LLM_ENGINE_WIKITEXT2_PATH, and LLM_ENGINE_PPL_TOKENS overrides)
+.venv/bin/pytest -v -s tests/test_parity.py tests/test_kv_cache.py tests/test_paged.py tests/test_quant.py
 
 # 3. Run standardized Phase 1 vs. Phase 2 benchmark (CUDA-synced on GPU; --runs N takes median)
 .venv/bin/python scripts/benchmark.py --repo-id Qwen/Qwen2.5-0.5B --include-short --runs 3
@@ -133,7 +147,8 @@ If this is your first inference engine, read files in this exact order—each mo
 5. [`tests/test_parity.py`](tests/test_parity.py) — Automated proof that `src/` never imports wrappers and matches the oracle to `0.000e+00`.
 6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py) & [`tests/test_kv_cache.py`](tests/test_kv_cache.py) — Hardened per-layer `KVCache`, NaN/Inf-guarded sampling, edge-case coverage, and the `11.29x`–`12.75x` decode speedup proof.
 7. [`src/llm_engine/paged_attention.py`](src/llm_engine/paged_attention.py) & [`tests/test_paged.py`](tests/test_paged.py) — 16-token virtual KV block pool, preemption, continuous batching scheduler, and `1.59x req/s` / `65.6%` KV savings proof.
-8. [`src/llm_engine/quantize.py`](src/llm_engine/quantize.py) and [`kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffolds documenting Phases 4–5.
+8. [`src/llm_engine/quantize.py`](src/llm_engine/quantize.py) & [`tests/test_quant.py`](tests/test_quant.py) — Per-channel INT8, packed group-wise INT4 (`group_size=128` & `64`), deduplicated memory accounting, WikiText-2 perplexity, and the measured `2.34x–3.53x` eager dequantization slowdown proof.
+9. [`src/llm_engine/kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffold for Phase 5 fused Triton GPU kernels.
 
 ---
 

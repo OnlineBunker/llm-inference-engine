@@ -1,6 +1,6 @@
 """Educational from-scratch LLM inference & quantization engine.
 
-Phases 1–3 (implemented):
+Phases 1–4 (implemented):
     - ``ModelConfig`` — validated dataclass parsed from ``config.json``.
     - ``inspect_checkpoint`` / ``load_weights`` — raw ``.safetensors`` auditing.
     - ``RMSNorm``, ``RotaryEmbedding``, ``GroupedQueryAttention``, ``SwiGLU``,
@@ -11,9 +11,11 @@ Phases 1–3 (implemented):
     - ``BlockTable``, ``KVBlockPool``, ``ContinuousBatchingScheduler``,
       ``PagedAttentionContext``, ``ServingStats``, and ``run_static_batching``
       — 16-token virtual KV paging & iteration-level continuous batching.
+    - ``QuantizedLinearINT8``, ``QuantizedLinearINT4``, ``quantize_model``,
+      ``measure_model_memory``, ``MemoryReport``, and ``compute_perplexity``
+      — from-scratch per-channel INT8 & packed group-wise INT4 quantization.
 
-Phases 4–5 (interface scaffolds gated behind verification milestones):
-    - ``llm_engine.quantize`` — per-channel INT8 & group-wise INT4 weights.
+Phase 5 (interface scaffold gated behind Milestone 4 verification):
     - ``llm_engine.kernels`` — custom fused Triton GPU kernels.
 """
 
@@ -35,6 +37,20 @@ from llm_engine.paged_attention import (
     ServingStats,
     run_static_batching,
 )
+from llm_engine.quantize import (
+    MemoryReport,
+    QuantizedLinearINT4,
+    QuantizedLinearINT8,
+    compute_perplexity,
+    dequantize_groupwise_int4,
+    dequantize_per_channel_int8,
+    measure_model_memory,
+    pack_int4,
+    quantize_groupwise_int4,
+    quantize_model,
+    quantize_per_channel_int8,
+    unpack_int4,
+)
 from llm_engine.weights import inspect_checkpoint, load_weights
 
 __all__ = [
@@ -44,15 +60,27 @@ __all__ = [
     "GroupedQueryAttention",
     "KVBlockPool",
     "KVCache",
+    "MemoryReport",
     "ModelConfig",
     "PagedAttentionContext",
+    "QuantizedLinearINT4",
+    "QuantizedLinearINT8",
     "Qwen2Model",
     "RMSNorm",
     "RotaryEmbedding",
     "ServingStats",
     "SwiGLU",
+    "compute_perplexity",
+    "dequantize_groupwise_int4",
+    "dequantize_per_channel_int8",
     "inspect_checkpoint",
     "load_weights",
+    "measure_model_memory",
+    "pack_int4",
+    "quantize_groupwise_int4",
+    "quantize_model",
+    "quantize_per_channel_int8",
     "run_static_batching",
     "sample_next_token",
+    "unpack_int4",
 ]

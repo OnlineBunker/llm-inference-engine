@@ -30,21 +30,22 @@ llm-inference-engine/
 │   ├── styles.css
 │   └── app.js
 ├── src/llm_engine/
-│   ├── __init__.py                  # Public Phase 1–3 exports
+│   ├── __init__.py                  # Public Phase 1–4 exports
 │   ├── config.py                    # Phase 1: ModelConfig dataclass parsed from config.json
 │   ├── weights.py                   # Phase 1: .safetensors auditor & loader
 │   ├── layers.py                    # Phase 1–3: RMSNorm, RoPE, GQA (KV cache + paged), SwiGLU
 │   ├── model.py                     # Phase 1–3: Full decoder, Prefill/Decode, forward_paged & naive baseline
 │   ├── kv_cache.py                  # Phase 2: Pre-allocated KV cache & hardened sampling loop
 │   ├── paged_attention.py           # Phase 3: 16-token block pool & continuous batching scheduler
-│   ├── quantize.py                  # Phase 4 scaffold: Per-channel INT8 & group-wise INT4
+│   ├── quantize.py                  # Phase 4: Per-channel INT8, packed group-wise INT4, memory & perplexity
 │   └── kernels/
 │       └── __init__.py              # Phase 5 scaffold: Fused Triton GPU kernels
 ├── tests/
 │   ├── __init__.py
 │   ├── test_parity.py               # Phase 1: AST import audit, unit tests & HF oracle parity
 │   ├── test_kv_cache.py             # Phase 2: KVCache hardening, edge cases, parity & >=5x speedup gate
-│   └── test_paged.py                # Phase 3: Block pool, preemption, parity, waste & req/s gate
+│   ├── test_paged.py                # Phase 3: Block pool, preemption, parity, waste & req/s gate
+│   └── test_quant.py                # Phase 4: INT8/INT4 unit checks, memory drop, WikiText-2 PPL & eager latency gate
 └── scripts/
     ├── inspect_weights.py           # CLI to audit .safetensors keys, shapes, and dtypes
     ├── verify_parity.py             # CLI wrapper running tests/test_parity.py
@@ -79,12 +80,12 @@ llm-inference-engine/
   - Run `tests/test_paged.py` with concurrent variable-length prompts.
   - **Pass Criteria:** Outputs match single-request execution, near-zero KV memory waste, and measured throughput gain (`req/sec`) over static batching logged in `BENCHMARKS.md`. *(Observed: `8/8 EXACT MATCH`, `0` leaked blocks, `1.59x req/s`, peak KV `4.33 MB` vs `12.58 MB` static = `65.6%` smaller, max waste `15 tok/req`.)*
 
-### Phase 4: From-Scratch Quantization (INT8 & INT4) *(Scaffold Ready)*
+### Phase 4: From-Scratch Quantization (INT8 & INT4) *(Verified)*
 - **Scope:**
   - Implement per-channel symmetric INT8 and group-wise INT4 weight quantization/dequantization from scratch.
 - **Verification Gate:**
   - Run `tests/test_quant.py`.
-  - **Pass Criteria:** Measure exact VRAM drop (target ~50–70% smaller linear weights), evaluate WikiText-2 perplexity vs. FP16, and **explicitly document any PyTorch eager dequantization slowdown** in `BENCHMARKS.md`.
+  - **Pass Criteria:** Measure exact VRAM drop (target ~50–70% smaller linear weights), evaluate WikiText-2 perplexity vs. FP16, and **explicitly document any PyTorch eager dequantization slowdown** in `BENCHMARKS.md`. *(Observed on `Qwen/Qwen2.5-0.5B`, CPU, FP16 baseline `22.2668` PPL / `76.03 ms/tok`: INT8 `-49.91%` linear / `-36.15%` total, PPL `22.3861` (`1.0054x`), `2.34x` eager slowdown (`177.80 ms/tok`); INT4 `g=128` `-74.21%` linear / `-53.76%` total, PPL `30.6385` (`1.3760x`), `3.50x` eager slowdown (`266.29 ms/tok`); INT4 `g=64` `-73.43%` linear / `-53.19%` total, PPL `27.5308` (`1.2364x`), `3.53x` eager slowdown (`268.30 ms/tok`).)*
 
 ### Phase 5: Custom Triton Kernels & Profiling (CUDA GPU) *(Scaffold Ready)*
 - **Scope:**
