@@ -49,6 +49,7 @@ from llm_engine.quantize import (
     quantize_groupwise_int4,
     quantize_model,
     quantize_per_channel_int8,
+    set_triton_enabled,
     unpack_int4,
 )
 from llm_engine.weights import inspect_checkpoint, load_weights
@@ -82,5 +83,6 @@ __all__ = [
     "quantize_per_channel_int8",
     "run_static_batching",
     "sample_next_token",
+    "set_triton_enabled",
     "unpack_int4",
 ]

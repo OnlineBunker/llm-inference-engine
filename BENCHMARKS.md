@@ -147,4 +147,7 @@ Pass threshold: `max(abs(engine_logits - hf_logits)) < 1e-4`
 ---
 
 ## Milestone 5: Custom Triton Kernels & Profiling (CUDA GPU)
-_Not started (requires CUDA GPU)._
+**Status:** Implemented — **Pending CUDA GPU Gate Run** (this dev VM is CPU-only; no fake GPU numbers logged).
+
+- **Kernels ready:** `rmsnorm_rope.py`, `quant_matmul.py` (`W4A16` / `W8A16`), `paged_decode.py`
+- **How to run the gate on Google Colab Pro:** Open `notebooks/milestone5_colab_gpu.ipynb` (L4 / A100 / T4 GPU), run `pytest -v -s tests/test_kernels.py` and `python scripts/benchmark_triton.py --repo-id Qwen/Qwen2.5-0.5B`, then paste the copy-ready Markdown output here.

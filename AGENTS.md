@@ -39,17 +39,24 @@ llm-inference-engine/
 │   ├── paged_attention.py           # Phase 3: 16-token block pool & continuous batching scheduler
 │   ├── quantize.py                  # Phase 4: Per-channel INT8, packed group-wise INT4, memory & perplexity
 │   └── kernels/
-│       └── __init__.py              # Phase 5 scaffold: Fused Triton GPU kernels
+│       ├── __init__.py              # Phase 5: CPU-safe lazy Triton kernel exports
+│       ├── rmsnorm_rope.py          # Phase 5: Fused RMSNorm & RMSNorm+RoPE Triton kernels
+│       ├── quant_matmul.py          # Phase 5: Fused W4A16 & W8A16 GEMV/matmul Triton kernels
+│       └── paged_decode.py          # Phase 5: Fused PagedAttention online-softmax decode kernel
 ├── tests/
 │   ├── __init__.py
 │   ├── test_parity.py               # Phase 1: AST import audit, unit tests & HF oracle parity
 │   ├── test_kv_cache.py             # Phase 2: KVCache hardening, edge cases, parity & >=5x speedup gate
 │   ├── test_paged.py                # Phase 3: Block pool, preemption, parity, waste & req/s gate
-│   └── test_quant.py                # Phase 4: INT8/INT4 unit checks, memory drop, WikiText-2 PPL & eager latency gate
+│   ├── test_quant.py                # Phase 4: INT8/INT4 unit checks, memory drop, WikiText-2 PPL & eager latency gate
+│   └── test_kernels.py              # Phase 5: CPU contracts/refs + CUDA Triton parity tests
+├── notebooks/
+│   └── milestone5_colab_gpu.ipynb   # Turnkey Google Colab Pro GPU parity & benchmark notebook
 └── scripts/
     ├── inspect_weights.py           # CLI to audit .safetensors keys, shapes, and dtypes
     ├── verify_parity.py             # CLI wrapper running tests/test_parity.py
-    └── benchmark.py                 # Phase 2: CUDA-aware TTFT/TPOT/speedup runner (--runs median)
+    ├── benchmark.py                 # Phase 2: CUDA-aware TTFT/TPOT/speedup runner (--runs median)
+    └── benchmark_triton.py          # Phase 5: Triton kernel & HBM GB/s GPU profiler
 ```
 
 ---
@@ -87,11 +94,11 @@ llm-inference-engine/
   - Run `tests/test_quant.py`.
   - **Pass Criteria:** Measure exact VRAM drop (target ~50–70% smaller linear weights), evaluate WikiText-2 perplexity vs. FP16, and **explicitly document any PyTorch eager dequantization slowdown** in `BENCHMARKS.md`. *(Observed on `Qwen/Qwen2.5-0.5B`, CPU, FP16 baseline `22.2668` PPL / `76.03 ms/tok`: INT8 `-49.91%` linear / `-36.15%` total, PPL `22.3861` (`1.0054x`), `2.34x` eager slowdown (`177.80 ms/tok`); INT4 `g=128` `-74.21%` linear / `-53.76%` total, PPL `30.6385` (`1.3760x`), `3.50x` eager slowdown (`266.29 ms/tok`); INT4 `g=64` `-73.43%` linear / `-53.19%` total, PPL `27.5308` (`1.2364x`), `3.53x` eager slowdown (`268.30 ms/tok`).)*
 
-### Phase 5: Custom Triton Kernels & Profiling (CUDA GPU) *(Scaffold Ready)*
+### Phase 5: Custom Triton Kernels & Profiling (CUDA GPU) *(Implemented — Pending CUDA GPU Gate Run on Colab Pro)*
 - **Scope:**
   - Write targeted Triton kernels: (1) Fused RMSNorm + RoPE, (2) Fused W4A16/W8A16 dequant-matmul, (3) PagedAttention decode kernel.
 - **Verification Gate:**
-  - Benchmark against your own Phase 4 PyTorch eager implementation.
+  - Run `pytest -v -s tests/test_kernels.py` and `python scripts/benchmark_triton.py --repo-id Qwen/Qwen2.5-0.5B` via `notebooks/milestone5_colab_gpu.ipynb` on a CUDA GPU.
   - **Pass Criteria:** Higher tokens/sec and higher achieved HBM bandwidth (GB/s vs. theoretical GPU peak) logged in `BENCHMARKS.md`.
 
 ---

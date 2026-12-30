@@ -116,6 +116,7 @@ class QuantizedLinearINT8(nn.Module):
         out_features: int,
         bias: bool = False,
         scale_dtype: torch.dtype = torch.float16,
+        use_triton: bool = False,
     ) -> None:
         super().__init__()
         if in_features <= 0 or out_features <= 0:
@@ -128,6 +129,7 @@ class QuantizedLinearINT8(nn.Module):
         self.out_features = out_features
         self.has_bias = bias
         self.scale_dtype = scale_dtype
+        self.use_triton = use_triton
 
         # Persistent buffers move with .to(device) while keeping integer qweight
         # immune to floating-point dtype casts.
@@ -152,6 +154,7 @@ class QuantizedLinearINT8(nn.Module):
         cls,
         linear: nn.Linear,
         scale_dtype: torch.dtype = torch.float16,
+        use_triton: bool = False,
     ) -> "QuantizedLinearINT8":
         """Create a quantized INT8 layer from an existing ``nn.Linear``."""
         qweight, scales = quantize_per_channel_int8(
@@ -162,6 +165,7 @@ class QuantizedLinearINT8(nn.Module):
             out_features=linear.out_features,
             bias=linear.bias is not None,
             scale_dtype=scale_dtype,
+            use_triton=use_triton,
         )
         layer.register_buffer("qweight", qweight)
         layer.register_buffer("scales", scales)
@@ -170,7 +174,13 @@ class QuantizedLinearINT8(nn.Module):
         return layer
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Dequantize INT8 weights per row and compute linear projection."""
+        """Compute INT8 linear projection (fused Triton on CUDA if enabled, else eager)."""
+        if self.use_triton and x.is_cuda:
+            from llm_engine.kernels.quant_matmul import fused_w8a16_matmul
+
+            return fused_w8a16_matmul(
+                x, self.qweight, self.scales, bias=self.bias
+            )
         # Intentional Phase 4 eager materialization: creates a temporary full-size
         # float matrix before F.linear (fixed by fused W8A16 kernels in Phase 5).
         weight = dequantize_per_channel_int8(self.qweight, self.scales, dtype=x.dtype)
@@ -180,7 +190,8 @@ class QuantizedLinearINT8(nn.Module):
     def extra_repr(self) -> str:
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
-            f"bias={self.has_bias}, scale_dtype={self.scale_dtype}"
+            f"bias={self.has_bias}, scale_dtype={self.scale_dtype}, "
+            f"use_triton={self.use_triton}"
         )
 
 
@@ -300,6 +311,7 @@ class QuantizedLinearINT4(nn.Module):
         group_size: int = 128,
         bias: bool = False,
         scale_dtype: torch.dtype = torch.float16,
+        use_triton: bool = False,
     ) -> None:
         super().__init__()
         if in_features <= 0 or out_features <= 0:
@@ -320,6 +332,7 @@ class QuantizedLinearINT4(nn.Module):
         self.group_size = group_size
         self.has_bias = bias
         self.scale_dtype = scale_dtype
+        self.use_triton = use_triton
 
         self.register_buffer(
             "qweight",
@@ -343,6 +356,7 @@ class QuantizedLinearINT4(nn.Module):
         linear: nn.Linear,
         group_size: int = 128,
         scale_dtype: torch.dtype = torch.float16,
+        use_triton: bool = False,
     ) -> "QuantizedLinearINT4":
         """Create a packed group-wise INT4 layer from an existing ``nn.Linear``."""
         qweight, scales = quantize_groupwise_int4(
@@ -354,6 +368,7 @@ class QuantizedLinearINT4(nn.Module):
             group_size=group_size,
             bias=linear.bias is not None,
             scale_dtype=scale_dtype,
+            use_triton=use_triton,
         )
         layer.register_buffer("qweight", qweight)
         layer.register_buffer("scales", scales)
@@ -362,7 +377,17 @@ class QuantizedLinearINT4(nn.Module):
         return layer
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Unpack 4-bit weights, apply group scales, and run linear projection."""
+        """Compute packed INT4 linear projection (fused Triton on CUDA if enabled, else eager)."""
+        if self.use_triton and x.is_cuda:
+            from llm_engine.kernels.quant_matmul import fused_w4a16_matmul
+
+            return fused_w4a16_matmul(
+                x,
+                self.qweight,
+                self.scales,
+                group_size=self.group_size,
+                bias=self.bias,
+            )
         # Intentional Phase 4 eager materialization: unpacks nibbles and builds a
         # full temporary float tensor in memory before F.linear (fused in Phase 5).
         weight = dequantize_groupwise_int4(
@@ -378,7 +403,7 @@ class QuantizedLinearINT4(nn.Module):
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
             f"group_size={self.group_size}, bias={self.has_bias}, "
-            f"scale_dtype={self.scale_dtype}"
+            f"scale_dtype={self.scale_dtype}, use_triton={self.use_triton}"
         )
 
 
@@ -389,6 +414,7 @@ def quantize_model(
     *,
     skip_modules: tuple[str, ...] = ("lm_head",),
     scale_dtype: torch.dtype = torch.float16,
+    use_triton: bool = False,
     inplace: bool = False,
 ) -> nn.Module:
     """Replace eligible ``nn.Linear`` layers with from-scratch INT8 or INT4 layers.
@@ -412,11 +438,16 @@ def quantize_model(
             if isinstance(child, nn.Linear):
                 if bits == 8:
                     qmod: nn.Module = QuantizedLinearINT8.from_linear(
-                        child, scale_dtype=scale_dtype
+                        child,
+                        scale_dtype=scale_dtype,
+                        use_triton=use_triton,
                     )
                 else:
                     qmod = QuantizedLinearINT4.from_linear(
-                        child, group_size=group_size, scale_dtype=scale_dtype
+                        child,
+                        group_size=group_size,
+                        scale_dtype=scale_dtype,
+                        use_triton=use_triton,
                     )
                 setattr(parent, child_name, qmod)
                 replaced += 1
@@ -427,6 +458,16 @@ def quantize_model(
     if replaced == 0:
         raise ValueError("No eligible nn.Linear layers were found to quantize.")
     return target
+
+
+def set_triton_enabled(model: nn.Module, enabled: bool) -> int:
+    """Toggle ``use_triton`` on every quantized linear layer in ``model``."""
+    count = 0
+    for module in model.modules():
+        if isinstance(module, (QuantizedLinearINT8, QuantizedLinearINT4)):
+            module.use_triton = bool(enabled)
+            count += 1
+    return count
 
 
 @dataclass(frozen=True)

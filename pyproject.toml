@@ -19,6 +19,9 @@ dev = [
     "pytest",
     "pyarrow",
 ]
+gpu = [
+    "triton",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

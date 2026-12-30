@@ -55,7 +55,7 @@ Zero bundler, zero framework—pure HTML, CSS, and vanilla JS served directly vi
 | **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | **Verified (`12.75×` decode)** |
 | **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | **Verified (`1.59× req/s`)** |
 | **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | **Verified (`-49.9% / -74.2% lin`)** |
-| **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Scaffold ready (GPU) |
+| **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Implemented — [Pending Colab GPU Run](https://colab.research.google.com/github/OnlineBunker/llm-inference-engine/blob/main/notebooks/milestone5_colab_gpu.ipynb) |
 
 ### Measured Phase 1 Results (`BENCHMARKS.md`)
 
@@ -148,7 +148,7 @@ If this is your first inference engine, read files in this exact order—each mo
 6. [`src/llm_engine/kv_cache.py`](src/llm_engine/kv_cache.py) & [`tests/test_kv_cache.py`](tests/test_kv_cache.py) — Hardened per-layer `KVCache`, NaN/Inf-guarded sampling, edge-case coverage, and the `11.29x`–`12.75x` decode speedup proof.
 7. [`src/llm_engine/paged_attention.py`](src/llm_engine/paged_attention.py) & [`tests/test_paged.py`](tests/test_paged.py) — 16-token virtual KV block pool, preemption, continuous batching scheduler, and `1.59x req/s` / `65.6%` KV savings proof.
 8. [`src/llm_engine/quantize.py`](src/llm_engine/quantize.py) & [`tests/test_quant.py`](tests/test_quant.py) — Per-channel INT8, packed group-wise INT4 (`group_size=128` & `64`), deduplicated memory accounting, WikiText-2 perplexity, and the measured `2.34x–3.53x` eager dequantization slowdown proof.
-9. [`src/llm_engine/kernels/__init__.py`](src/llm_engine/kernels/__init__.py) — Clean typed interface scaffold for Phase 5 fused Triton GPU kernels.
+9. [`src/llm_engine/kernels/`](src/llm_engine/kernels/__init__.py) (`rmsnorm_rope.py`, `quant_matmul.py`, `paged_decode.py`), [`tests/test_kernels.py`](tests/test_kernels.py), [`scripts/benchmark_triton.py`](scripts/benchmark_triton.py), and [`notebooks/milestone5_colab_gpu.ipynb`](notebooks/milestone5_colab_gpu.ipynb) — Phase 5 fused Triton kernels, CPU-safe reference contracts, and turnkey Google Colab Pro GPU benchmark notebook.
 
 ---
 
