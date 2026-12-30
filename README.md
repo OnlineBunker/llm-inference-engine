@@ -105,7 +105,7 @@ Evaluated on `Qwen/Qwen2.5-0.5B` (CPU, FP16 baseline, `168` quantized decoder li
 
 ### Measured Phase 5 Results (NVIDIA L4 GPU, `BENCHMARKS.md`)
 
-Run via [Colab Pro notebook](https://colab.research.google.com/github/OnlineBunker/llm-inference-engine/blob/main/notebooks/milestone5_colab_gpu.ipynb) on `NVIDIA L4` (`23.7 GB VRAM`, `300 GB/s` peak, `PyTorch 2.14.1+cu130`, `Triton 3.8.0`). Test gate: **`tests/test_kernels.py` → `56 passed in 17.13s`**.
+Run via [Colab Pro notebook](https://colab.research.google.com/github/OnlineBunker/llm-inference-engine/blob/main/notebooks/milestone5_colab_gpu.ipynb) on `NVIDIA L4` (`23.7 GB VRAM`, `300 GB/s` peak, `PyTorch 2.14.1+cu130`, `Triton 3.8.0`). Test gates: **`tests/test_kernels.py` → `56 passed in 17.13s`** · full Phases 1–5 GPU suite → **`81 passed in 119.75s`**.
 
 **Kernel microbenchmark highlights (`triton.testing.do_bench`, FP16):**
 
@@ -129,7 +129,17 @@ Run via [Colab Pro notebook](https://colab.research.google.com/github/OnlineBunk
 | INT4 `g=128` Eager (P4) | 456.92 | 65.34 | 61.99 | 16.13 | 1.00x | 0.45x | 7.4 GB/s (2.5%) |
 | **INT4 `g=128` Triton (P5)** | **456.92** | **43.35** | **40.12** | **24.92** | **1.55x** | 0.70x | **11.4 GB/s (3.8%)** |
 
-- **Host-dispatch takeaway:** Every Triton kernel crushes eager PyTorch (`2.74x`–`47.03x`) and even beats native cuBLAS FP16 on `M=1` GEMV (up to `2.73x`), lifting end-to-end INT4 decode by **`1.55x`**; on compact `0.5B`, total GPU GEMV time is only `~4 ms` per token so Python dispatch overhead accounts for why INT8 Triton trails ATen eager until paired with larger models (`1.5B+`) or CUDA Graphs.
+**Scale-up `Qwen/Qwen2.5-1.5B` (`P=128, G=64`, FP16 activations):**
+
+| Mode | Model MB | TTFT (ms) | TPOT (ms) | Decode tok/s | vs. Eager | vs. FP16 | Est. HBM BW |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 3087.43 | 37.43 | 31.75 | 31.50 | — | 1.00x | 97.4 GB/s (32.5%) |
+| INT8 Eager (P4) | 1778.52 | 45.55 | 39.57 | 25.27 | 1.00x | 0.80x | 45.1 GB/s (15.0%) |
+| **INT8 Triton (P5)** | **1778.52** | 50.02 | 46.51 | 21.50 | 0.85x | 0.68x | 38.3 GB/s (12.8%) |
+| INT4 `g=128` Eager (P4) | 1142.61 | 74.51 | 71.05 | 14.08 | 1.00x | 0.45x | 16.1 GB/s (5.4%) |
+| **INT4 `g=128` Triton (P5)** | **1142.61** | **50.33** | **46.13** | **21.68** | **1.54x** | 0.69x | **24.9 GB/s (8.3%)** |
+
+- **Host-dispatch takeaway:** Every Triton kernel crushes eager PyTorch (`2.74x`–`47.03x`) and even beats native cuBLAS FP16 on `M=1` GEMV (up to `2.73x`), lifting end-to-end INT4 decode by **`1.55x`** (`0.5B`) and **`1.54x`** (`1.5B`, `-63.0%` total weight footprint); converging `INT8` and `INT4` Triton TPOTs (`46.51` vs `46.13 ms` across `196` layers on `1.5B`) directly isolate `~235 µs`/call Python dispatch overhead—making **CUDA Graphs** the next natural optimization.
 
 ---
 

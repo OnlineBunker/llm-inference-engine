@@ -700,7 +700,7 @@
       gate: "Higher tokens/sec and higher achieved HBM bandwidth (GB/s vs theoretical GPU peak) than our own Phase 4 eager PyTorch implementation.",
       servingMetric: "Achieved HBM bandwidth (GB/s, % of peak) and decode throughput (tok/s).",
       proof:
-        "MEASURED ON NVIDIA L4 (23.7 GB, 300 GB/s peak, PyTorch 2.14.1+cu130, Triton 3.8.0): 56/56 GPU parity tests passed (17.13s) · Kernel microbenchmarks vs eager: RMSNorm+RoPE 8.49× (0.0043 ms), W8A16 4.22× (135.1 GB/s, 45.0% peak), W4A16 g=64 7.03× (0.0224 ms — 2.73× faster than FP16!), PagedAttn Decode 47.03× (0.206 ms) · End-to-end Qwen2.5-0.5B INT4: 16.13 → 24.92 tok/s (1.55×), 7.4 → 11.4 GB/s.",
+        "MEASURED ON NVIDIA L4 (23.7 GB, 300 GB/s peak, PyTorch 2.14.1+cu130, Triton 3.8.0): 56/56 GPU parity tests passed (17.13s) · Kernel microbenchmarks vs eager: RMSNorm+RoPE 8.49× (0.0043 ms), W8A16 4.22× (135.1 GB/s, 45.0% peak), W4A16 g=64 7.03× (0.0224 ms — 2.73× faster than FP16!), PagedAttn Decode 47.03× (0.206 ms) · End-to-end Qwen2.5-0.5B INT4: 16.13 → 24.92 tok/s (1.55×), 7.4 → 11.4 GB/s · Scale-up Qwen2.5-1.5B: FP16 3.09 GB → INT4 1.14 GB (-63.0%), Triton INT4 14.08 → 21.68 tok/s (1.54×, 24.9 GB/s) · Full Phases 1–5 GPU suite: 81 passed in 119.75s.",
     },
   ];
 
