@@ -55,7 +55,7 @@ Zero bundler, zero framework—pure HTML, CSS, and vanilla JS served directly vi
 | **2** | KV Cache & Prefill/Decode | Memoization, temperature / top-p sampling | TTFT, TPOT | Exact token match + 5×–10× speedup | **Verified (`12.75×` decode)** |
 | **3** | PagedAttention & Batching | 16-token OS-style blocks, iteration scheduler | KV waste %, `req/sec` | Match single-req + throughput gain | **Verified (`1.59× req/s`)** |
 | **4** | Quantization (INT8 & INT4) | Per-channel INT8, group-wise INT4 packing | VRAM, WikiText-2 PPL | ~50–70% drop + eager slowdown logged | **Verified (`-49.9% / -74.2% lin`)** |
-| **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | Implemented — [Pending Colab GPU Run](https://colab.research.google.com/github/OnlineBunker/llm-inference-engine/blob/main/notebooks/milestone5_colab_gpu.ipynb) |
+| **5** | Triton Kernels (CUDA GPU) | Fused RMSNorm+RoPE, W4A16, paged decode | `tok/s`, HBM GB/s | Faster than Phase 4 eager baseline | **Verified (`L4: 7.0× W4A16 · 47× Paged`)** |
 
 ### Measured Phase 1 Results (`BENCHMARKS.md`)
 
@@ -102,6 +102,34 @@ Evaluated on `Qwen/Qwen2.5-0.5B` (CPU, FP16 baseline, `168` quantized decoder li
 | **INT4 (group-64)** | **190.15** | **73.43%** | **462.51** | **53.19%** | **27.5308** (`1.236x`) | 453.53 | 268.30 | **`3.53x` slower** |
 
 - **The Phase 4 eager trap measured live:** Compressing weights cuts decoder linear RAM by **`49.91%`–`74.21%`**, yet unpacking nibbles and materializing temporary full-size FP16 matrices before every `F.linear` makes eager PyTorch decode **`2.34x–3.53x` slower**—motivating Phase 5's fused Triton kernels.
+
+### Measured Phase 5 Results (NVIDIA L4 GPU, `BENCHMARKS.md`)
+
+Run via [Colab Pro notebook](https://colab.research.google.com/github/OnlineBunker/llm-inference-engine/blob/main/notebooks/milestone5_colab_gpu.ipynb) on `NVIDIA L4` (`23.7 GB VRAM`, `300 GB/s` peak, `PyTorch 2.14.1+cu130`, `Triton 3.8.0`). Test gate: **`tests/test_kernels.py` → `56 passed in 17.13s`**.
+
+**Kernel microbenchmark highlights (`triton.testing.do_bench`, FP16):**
+
+| Kernel / Shape | Eager PyTorch (ms) | Triton Fused (ms) | Speedup | Effective HBM BW |
+| --- | ---: | ---: | ---: | ---: |
+| RMSNorm+RoPE `[1, 14, 1, 64]` | 0.0364 | 0.0043 | **8.49x** | 0.9 GB/s (0.3%) |
+| RMSNorm+RoPE `[1, 14, 128, 64]` | 0.0509 | 0.0091 | **5.57x** | 53.8 GB/s (17.9%) |
+| Linear FP16 `4864×896` (ref) | 0.0611 | — | — | 142.9 GB/s (47.6%) |
+| W8A16 `4864×896` (M=1) | 0.1368 | 0.0324 | **4.22x** | **135.1 GB/s (45.0%)** |
+| W4A16 `g=128` `4864×896` (M=1) | 0.1575 | 0.0231 | **6.82x** | 97.8 GB/s (32.6%) |
+| W4A16 `g=64` `4864×896` (M=1) | 0.1574 | 0.0224 | **7.03x** | 104.0 GB/s (34.7%) |
+| PagedAttn Decode `B=8, ctx=512, 14Q/2KV` | 9.6893 | 0.2060 | **47.03x** | 10.3 GB/s (3.4%) |
+
+**End-to-end `Qwen/Qwen2.5-0.5B` decode (`P=128, G=64`, FP16 activations):**
+
+| Mode | Model MB | TTFT (ms) | TPOT (ms) | Decode tok/s | vs. Eager | vs. FP16 | Est. HBM BW |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 988.07 | 32.95 | 28.05 | 35.65 | — | 1.00x | 35.3 GB/s (11.8%) |
+| INT8 Eager (P4) | 630.85 | 38.64 | 35.56 | 28.12 | 1.00x | 0.79x | 17.8 GB/s (5.9%) |
+| **INT8 Triton (P5)** | **630.85** | 43.63 | 41.20 | 24.27 | 0.86x | 0.68x | 15.4 GB/s (5.1%) |
+| INT4 `g=128` Eager (P4) | 456.92 | 65.34 | 61.99 | 16.13 | 1.00x | 0.45x | 7.4 GB/s (2.5%) |
+| **INT4 `g=128` Triton (P5)** | **456.92** | **43.35** | **40.12** | **24.92** | **1.55x** | 0.70x | **11.4 GB/s (3.8%)** |
+
+- **Host-dispatch takeaway:** Every Triton kernel crushes eager PyTorch (`2.74x`–`47.03x`) and even beats native cuBLAS FP16 on `M=1` GEMV (up to `2.73x`), lifting end-to-end INT4 decode by **`1.55x`**; on compact `0.5B`, total GPU GEMV time is only `~4 ms` per token so Python dispatch overhead accounts for why INT8 Triton trails ATen eager until paired with larger models (`1.5B+`) or CUDA Graphs.
 
 ---
 

@@ -147,7 +147,38 @@ Pass threshold: `max(abs(engine_logits - hf_logits)) < 1e-4`
 ---
 
 ## Milestone 5: Custom Triton Kernels & Profiling (CUDA GPU)
-**Status:** Implemented — **Pending CUDA GPU Gate Run** (this dev VM is CPU-only; no fake GPU numbers logged).
+**Status:** PASS (`tests/test_kernels.py`: `56 passed in 17.13s` on Google Colab Pro NVIDIA L4)
 
-- **Kernels ready:** `rmsnorm_rope.py`, `quant_matmul.py` (`W4A16` / `W8A16`), `paged_decode.py`
-- **How to run the gate on Google Colab Pro:** Open `notebooks/milestone5_colab_gpu.ipynb` (L4 / A100 / T4 GPU), run `pytest -v -s tests/test_kernels.py` and `python scripts/benchmark_triton.py --repo-id Qwen/Qwen2.5-0.5B`, then paste the copy-ready Markdown output here.
+- **GPU:** `NVIDIA L4` (23.7 GB VRAM)
+- **Theoretical Peak BW:** `300 GB/s`
+- **Python:** `3.13.18` · **PyTorch:** `2.14.1+cu130` · **Triton:** `3.8.0`
+
+### Kernel Microbenchmarks (`triton.testing.do_bench`, FP16)
+
+| Kernel / Shape | Eager PyTorch (ms) | Triton Fused (ms) | Speedup | Effective HBM BW |
+| --- | ---: | ---: | ---: | ---: |
+| RMSNorm+RoPE `[1, 14, 1, 64]` | 0.0364 | 0.0043 | 8.49x | 0.9 GB/s (0.3%) |
+| RMSNorm+RoPE `[1, 14, 128, 64]` | 0.0509 | 0.0091 | 5.57x | 53.8 GB/s (17.9%) |
+| Linear FP16 `4864×896` (ref) | 0.0611 | — | — | 142.9 GB/s (47.6%) |
+| W8A16 `4864×896` (M=1) | 0.1368 | 0.0324 | 4.22x | 135.1 GB/s (45.0%) |
+| W4A16 `g=128` `4864×896` (M=1) | 0.1575 | 0.0231 | 6.82x | 97.8 GB/s (32.6%) |
+| W4A16 `g=64` `4864×896` (M=1) | 0.1574 | 0.0224 | 7.03x | 104.0 GB/s (34.7%) |
+| Linear FP16 `896×4864` (ref) | 0.0555 | — | — | 157.2 GB/s (52.4%) |
+| W8A16 `896×4864` (M=1) | 0.1378 | 0.0503 | 2.74x | 86.9 GB/s (29.0%) |
+| W4A16 `g=128` `896×4864` (M=1) | 0.1632 | 0.0454 | 3.59x | 49.7 GB/s (16.6%) |
+| W4A16 `g=64` `896×4864` (M=1) | 0.1468 | 0.0461 | 3.18x | 50.5 GB/s (16.8%) |
+| PagedAttn Decode `B=8, ctx=512, 14Q/2KV` | 9.6893 | 0.2060 | 47.03x | 10.3 GB/s (3.4%) |
+
+### End-to-End Model Decode (`Qwen/Qwen2.5-0.5B`, FP16 activations, `P=128, G=64`)
+
+| Mode | Model MB | TTFT (ms) | TPOT (ms) | Decode tok/s | vs. Eager | vs. FP16 | Est. HBM BW |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| FP16 (baseline) | 988.07 | 32.95 | 28.05 | 35.65 | — | 1.00x | 35.3 GB/s (11.8%) |
+| INT8 (per-channel) Eager (P4) | 630.85 | 38.64 | 35.56 | 28.12 | 1.00x | 0.79x | 17.8 GB/s (5.9%) |
+| **INT8 (per-channel) Triton (P5)** | **630.85** | **43.63** | **41.20** | **24.27** | **0.86x** | **0.68x** | **15.4 GB/s (5.1%)** |
+| INT4 (group-128) Eager (P4) | 456.92 | 65.34 | 61.99 | 16.13 | 1.00x | 0.45x | 7.4 GB/s (2.5%) |
+| **INT4 (group-128) Triton (P5)** | **456.92** | **43.35** | **40.12** | **24.92** | **1.55x** | **0.70x** | **11.4 GB/s (3.8%)** |
+
+### Key Profiling Takeaway (Kernel Speed vs. Python Launch Overhead)
+- **At the kernel level:** Every custom Triton kernel beats both Phase 4 eager (**`2.74x`–`47.03x`**) AND native cuBLAS FP16 on `M=1` GEMV (**`1.10x`–`2.73x`**, e.g. `4864×896`: FP16 `0.0611 ms` vs. W8A16 `0.0324 ms` at `135.1 GB/s` / `45.0%` peak, W4A16 `g=64` `0.0224 ms` at `104.0 GB/s` / `34.7%` peak). `PagedAttn Decode` is **`47.03x`** faster (`9.6893 → 0.2060 ms`).
+- **End-to-end on `Qwen2.5-0.5B`:** Triton lifts `INT4 (group-128)` decode **`1.55x`** (`16.13 → 24.92 tok/s`) and raises effective HBM bandwidth from **`7.4 → 11.4 GB/s`** (`1.54x`). However, because total GPU GEMV time across 168 compact `0.5B` layers is only `~4 ms`, `~720` eager Python ops plus `168` Python Triton launch wrappers per token add `~25–35 ms` of CPU host dispatch overhead—which explains why `INT8` Triton (`41.20 ms`) trailed C++ ATen eager (`35.56 ms`) despite its `4.22x` faster GPU kernel. Larger models (`1.5B+`) or **CUDA Graphs** remove this host-dispatch ceiling.

@@ -94,12 +94,12 @@ llm-inference-engine/
   - Run `tests/test_quant.py`.
   - **Pass Criteria:** Measure exact VRAM drop (target ~50–70% smaller linear weights), evaluate WikiText-2 perplexity vs. FP16, and **explicitly document any PyTorch eager dequantization slowdown** in `BENCHMARKS.md`. *(Observed on `Qwen/Qwen2.5-0.5B`, CPU, FP16 baseline `22.2668` PPL / `76.03 ms/tok`: INT8 `-49.91%` linear / `-36.15%` total, PPL `22.3861` (`1.0054x`), `2.34x` eager slowdown (`177.80 ms/tok`); INT4 `g=128` `-74.21%` linear / `-53.76%` total, PPL `30.6385` (`1.3760x`), `3.50x` eager slowdown (`266.29 ms/tok`); INT4 `g=64` `-73.43%` linear / `-53.19%` total, PPL `27.5308` (`1.2364x`), `3.53x` eager slowdown (`268.30 ms/tok`).)*
 
-### Phase 5: Custom Triton Kernels & Profiling (CUDA GPU) *(Implemented — Pending CUDA GPU Gate Run on Colab Pro)*
+### Phase 5: Custom Triton Kernels & Profiling (CUDA GPU) *(Verified on NVIDIA L4)*
 - **Scope:**
   - Write targeted Triton kernels: (1) Fused RMSNorm + RoPE, (2) Fused W4A16/W8A16 dequant-matmul, (3) PagedAttention decode kernel.
 - **Verification Gate:**
   - Run `pytest -v -s tests/test_kernels.py` and `python scripts/benchmark_triton.py --repo-id Qwen/Qwen2.5-0.5B` via `notebooks/milestone5_colab_gpu.ipynb` on a CUDA GPU.
-  - **Pass Criteria:** Higher tokens/sec and higher achieved HBM bandwidth (GB/s vs. theoretical GPU peak) logged in `BENCHMARKS.md`.
+  - **Pass Criteria:** Higher tokens/sec and higher achieved HBM bandwidth (GB/s vs. theoretical GPU peak) logged in `BENCHMARKS.md`. *(Observed on `NVIDIA L4` (`300 GB/s` peak, `PyTorch 2.14.1+cu130`, `Triton 3.8.0`): `56 passed in 17.13s`; microbenchmarks vs. eager: `RMSNorm+RoPE` `8.49x`, `W8A16` `4.22x` (`135.1 GB/s`, `45.0%` peak), `W4A16` `6.82x`–`7.03x` (`2.73x` vs. FP16), `PagedAttn Decode` `47.03x`; end-to-end `Qwen2.5-0.5B` INT4 `1.55x` (`16.13 → 24.92 tok/s`, `7.4 → 11.4 GB/s`), with `0.5B` INT8 launch-bound by Python dispatch.)*
 
 ---
 

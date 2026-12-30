@@ -58,35 +58,35 @@
             </div>
           </div>
 
-          <aside class="proof-card reveal" aria-label="Phases 1 to 4 verification summary">
+          <aside class="proof-card reveal" aria-label="All 5 phases verified summary">
             <div class="proof-bar">
-              <span>scripts/benchmark.py</span>
-              <span class="proof-status">PHASES 1–4 VERIFIED</span>
+              <span>scripts/benchmark_triton.py</span>
+              <span class="proof-status">ALL 5 PHASES VERIFIED</span>
             </div>
             <div class="proof-body">
               <div>
                 <div class="proof-stat-label">FP32 Logit Diff</div>
                 <div class="proof-stat-value emerald">0.000e+00</div>
-                <div class="proof-stat-sub">Phase 1 gate &lt; 1e-4</div>
+                <div class="proof-stat-sub">Phase 1 &middot; exact HF parity</div>
               </div>
               <div>
-                <div class="proof-stat-label">KV-Cache Speedup</div>
-                <div class="proof-stat-value emerald">12.75&times;</div>
-                <div class="proof-stat-sub">Phase 2 &middot; 63.48 ms TPOT</div>
-              </div>
-              <div>
-                <div class="proof-stat-label">Paged Throughput</div>
-                <div class="proof-stat-value emerald">1.59&times; req/s</div>
-                <div class="proof-stat-sub">Phase 3 &middot; 65.6% less KV</div>
+                <div class="proof-stat-label">KV-Cache / Paged</div>
+                <div class="proof-stat-value emerald">12.75&times; / 1.59&times;</div>
+                <div class="proof-stat-sub">Phases 2–3 &middot; 65.6% less KV</div>
               </div>
               <div>
                 <div class="proof-stat-label">INT4 Linear Drop</div>
                 <div class="proof-stat-value emerald">-74.21%</div>
                 <div class="proof-stat-sub">Phase 4 &middot; 3.50&times; eager trap</div>
               </div>
+              <div>
+                <div class="proof-stat-label">Triton GPU Kernels</div>
+                <div class="proof-stat-value emerald">7.03&times; / 47&times;</div>
+                <div class="proof-stat-sub">Phase 5 L4 &middot; W4A16 / Paged</div>
+              </div>
             </div>
             <div class="proof-footer">
-              &gt; pytest tests/ &nbsp;<span>25 passed</span> &nbsp;&middot; Qwen/Qwen2.5-0.5B
+              &gt; pytest tests/ &nbsp;<span>81 passed</span> &nbsp;&middot; CPU + NVIDIA L4
             </div>
           </aside>
         </div>
@@ -447,8 +447,10 @@
                 </div>
                 <p>
                   A custom Triton kernel keeps dequantization inside tiny, blazing-fast on-chip
-                  registers/SRAM. The unpacked FP16 matrix never touches HBM at all—finally turning
-                  4-bit compression into higher tokens/sec and higher achieved GB/s.
+                  registers/SRAM. Measured on <code>NVIDIA L4</code>: W4A16 runs
+                  <strong>7.03&times; faster</strong> than eager INT4
+                  (<strong>2.73&times; faster</strong> than FP16!) and lifts end-to-end INT4 decode
+                  by <strong>1.55&times;</strong>.
                 </p>
               </div>
             </div>
@@ -600,7 +602,7 @@
             <span class="reading-idx">06</span>
             <div>
               <h3>kv_cache / paged_attention / quantize / kernels</h3>
-              <p>Phases 2–4 implemented &amp; verified (<code>25 passed</code>), with Phase 5 <code>kernels/</code> ready for CUDA Triton fusion.</p>
+              <p>All 5 phases implemented &amp; verified (<code>81 passed</code> across CPU + NVIDIA L4 Triton GPU).</p>
             </div>
           </div>
         </div>
